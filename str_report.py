@@ -3,16 +3,24 @@
 터미널 실행: python str_report.py
 API 키: 같은 폴더의 str_api_config.py 또는 OPENAI_API_KEY 환경변수.
 
-팀 전달 파일: str_report.py, str_api_config.example.py, input_example.json.
-str_api_config.example.py를 str_api_config.py로 복사한 뒤 로컬 키를 입력한다.
-팀 저장소의 .gitignore에 str_api_config.py를 추가하고 실제 키 파일은 올리지 않는다.
-보고서 양식은 REPORT_TEMPLATE 상수에 내장되어 별도 Markdown 파일이 필요 없다.
+팀 공통 입력: target_transaction / fraud_detection / subgraph / explanation /
+typology_analysis. input_example.json은 이 형식의 예시이며 실제 API 응답 딕셔너리도 받는다.
+키는 기존 str_api_config.py 또는 환경변수에 설정한다. 실제 키는 저장소에 올리지 않는다.
+검증을 통과하면 브라우저로 열 수 있는 독립 HTML 문서를 생성한다.
+대시보드: result = generate_str_report(payload)
+출력: result['final_report_html'], result['errors'], result['warnings'].
+explanation 및 typology_analysis는 생략하거나 null로 전달할 수 있다.
+완료되지 않은 XAI의 중요도는 사용하지 않으며 경고와 함께 거래 기반 초안을 생성한다.
+amount/currency는 API에 기재된 거래 금액/통화로 집계한다. 지급액=수취액을 가정하지 않는다.
+lookback_days로 분석 기간이나 전체 거래 포함 여부를 추정하지 않는다.
 
-Python 3.12에서 검증. 대시보드와 같은 Python 환경에 설치:
-python -m pip install langgraph==1.2.16 langchain==1.4.6 langchain-core==1.6.12 langchain-openai==1.7.2 openai==3.35.1 pydantic==2.14.1
+Python 3.12 환경 사용. 프로젝트 최상위 폴더에서 설치:
+python -m pip install -r str_report/requirements.txt
+str_report 폴더 안에서는: python -m pip install -r requirements.txt
 함수는 버튼 클릭 시 호출하고 반환값을 화면 세션에 보관한다.
 """
 import argparse
+import html
 import importlib
 import json
 import os
@@ -27,10 +35,10 @@ from typing import Annotated, Callable, Literal, TypedDict
 from uuid import uuid4
 
 from langgraph.graph import END, START, StateGraph
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
 
 ROOT = Path(__file__).resolve().parent
-DEFAULT_MODEL = "gpt-5.4-mini"
+DEFAULT_MODEL = "gpt-6.2-astra"
 TOKEN = re.compile(r"\{\{([a-zA-Z0-9_]+)\}\}")
 
 REPORT_TEMPLATE = """# 의심거래보고서(STR) 초안
@@ -41,7 +49,7 @@ $overview
 
 ## 2. 관찰 패턴
 
-아래 값은 제공된 분석 기간과 거래 목록 내에서 계산하였다.
+아래 값은 제공된 주변 거래 목록 내에서 계산하였다. 전체 계좌 이력이나 잔액을 뜻하지 않는다.
 
 $facts_table
 
@@ -65,65 +73,160 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", revalidate_instances="always")
 
 
-class Transaction(StrictModel):
-    tx_id: str = Field(min_length=1)
-    sender: str = Field(min_length=1, description="은행+계좌로 만든 식별자")
-    receiver: str = Field(min_length=1)
+NonBlankText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class TargetTransaction(StrictModel):
+    transaction_id: NonBlankText
     timestamp: datetime
-    amount_paid: Decimal = Field(gt=0, allow_inf_nan=False)
-    payment_currency: str = Field(min_length=1)
-    amount_received: Decimal = Field(gt=0, allow_inf_nan=False)
-    receiving_currency: str = Field(min_length=1)
+    sender_account: NonBlankText
+    receiver_account: NonBlankText
+    amount: Decimal = Field(gt=0, allow_inf_nan=False)
+    currency: NonBlankText
+
+
+class GraphNode(StrictModel):
+    id: NonBlankText
+
+
+class Transaction(StrictModel):
+    id: NonBlankText
+    source: NonBlankText
+    target: NonBlankText
+    amount: Decimal = Field(gt=0, allow_inf_nan=False)
+    currency: NonBlankText
+    timestamp: datetime
+    is_target: bool = Field(strict=True)
+
+
+class Subgraph(StrictModel):
+    hops: int = Field(ge=0, strict=True)
+    lookback_days: int = Field(ge=0, strict=True)
+    nodes: list[GraphNode] = Field(min_length=1)
+    edges: list[Transaction] = Field(min_length=1)
+    # 선택 항목. 미지정 시 조회 기간·생략 여부를 추정하지 않는다.
+    analysis_start: datetime | None = None
+    analysis_end: datetime | None = None
+    is_truncated: bool | None = Field(default=None, strict=True)
+
+
+class FraudDetection(StrictModel):
+    model_version: NonBlankText
+    fraud_score: float = Field(ge=0, le=1, allow_inf_nan=False)
+    is_alert: bool = Field(strict=True)
 
 
 class ImportantEdge(StrictModel):
-    tx_id: str
+    transaction_id: NonBlankText
     importance: float = Field(ge=0, le=1, allow_inf_nan=False)
 
 
 class XAIResult(StrictModel):
-    target_tx_id: str
-    source: Literal["mock", "gnnexplainer"]
-    important_edges: list[ImportantEdge]
+    status: NonBlankText
+    explanation_id: NonBlankText | None = None
+    method: NonBlankText | None = None
+    model_version: NonBlankText | None = None
+    edge_importance: list[ImportantEdge] = Field(default_factory=list)
+
+
+class TypologyAnalysis(StrictModel):
+    predicted_type: NonBlankText
+    confidence: float = Field(ge=0, le=1, allow_inf_nan=False)
+    verification_status: NonBlankText
+    model_version: NonBlankText
+    related_transaction_ids: list[NonBlankText] = Field(min_length=1)
 
 
 class ReportInput(StrictModel):
-    case_id: str = Field(min_length=1)
-    data_source: Literal["synthetic_demo", "ibm_synthetic"]
-    target_tx_id: str
-    analysis_start: datetime
-    analysis_end: datetime
-    transactions: list[Transaction] = Field(min_length=1)
-    anomaly_score: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
-    score_source: Literal["mock", "gnn"] | None = None
-    xai: XAIResult | None = None
+    target_transaction_id: NonBlankText
+    target_transaction: TargetTransaction
+    fraud_detection: FraudDetection
+    subgraph: Subgraph
+    explanation: XAIResult | None = None
+    typology_analysis: TypologyAnalysis | None = None
 
     @model_validator(mode="after")
     def check_links_and_time(self):
-        ids = [t.tx_id for t in self.transactions]
+        target = self.target_transaction
+        graph = self.subgraph
+        ids = [t.id for t in graph.edges]
+        node_ids = [n.id for n in graph.nodes]
+        if self.target_transaction_id != target.transaction_id:
+            raise ValueError("최상위 대상 거래 ID와 상세 거래 ID가 다릅니다.")
         if len(ids) != len(set(ids)):
             raise ValueError("중복 거래 ID가 있습니다.")
-        if self.target_tx_id not in ids:
+        if len(node_ids) != len(set(node_ids)):
+            raise ValueError("중복 계좌 노드 ID가 있습니다.")
+        if any(t.source not in node_ids or t.target not in node_ids for t in graph.edges):
+            raise ValueError("거래의 송신·수신 계좌가 노드 목록에 없습니다.")
+        if self.target_transaction_id not in ids:
             raise ValueError("대상 거래 ID가 거래 목록에 없습니다.")
-        times = [self.analysis_start, self.analysis_end] + [t.timestamp for t in self.transactions]
+        marked = [t.id for t in graph.edges if t.is_target]
+        if marked != [self.target_transaction_id]:
+            raise ValueError("is_target=true인 거래는 대상 거래 한 건이어야 합니다.")
+        times = [target.timestamp] + [t.timestamp for t in graph.edges]
+        if (graph.analysis_start is None) != (graph.analysis_end is None):
+            raise ValueError("조회 시작·종료 시각은 함께 입력해야 합니다.")
+        if graph.analysis_start is not None:
+            times.extend([graph.analysis_start, graph.analysis_end])
         if len({t.utcoffset() is None for t in times}) != 1:
             raise ValueError("시간대가 있는 시간과 없는 시간을 혼용할 수 없습니다.")
-        if self.analysis_start > self.analysis_end:
-            raise ValueError("분석 시작이 종료보다 늦습니다.")
-        if any(not self.analysis_start <= t.timestamp <= self.analysis_end for t in self.transactions):
-            raise ValueError("분석 기간 밖의 거래가 있습니다.")
-        if (self.anomaly_score is None) != (self.score_source is None):
-            raise ValueError("의심 점수와 출처는 함께 입력해야 합니다.")
-        if self.xai:
-            if self.xai.target_tx_id != self.target_tx_id:
-                raise ValueError("XAI 설명 대상과 보고서 대상 거래가 다릅니다.")
-            edge_ids = [e.tx_id for e in self.xai.important_edges]
+        target_edge = next(t for t in graph.edges if t.id == self.target_transaction_id)
+        if (target_edge.source, target_edge.target, target_edge.timestamp, target_edge.amount, target_edge.currency) != (
+            target.sender_account, target.receiver_account, target.timestamp, target.amount, target.currency
+        ):
+            raise ValueError("대상 거래 상세와 그래프의 대상 거래 정보가 일치하지 않습니다.")
+        if graph.analysis_start is not None:
+            if graph.analysis_start > graph.analysis_end:
+                raise ValueError("조회 시작이 종료보다 늦습니다.")
+            if any(not graph.analysis_start <= t.timestamp <= graph.analysis_end for t in graph.edges):
+                raise ValueError("명시된 조회 기간 밖의 거래가 있습니다.")
+        if self.explanation:
+            xai = self.explanation
+            edge_ids = [e.transaction_id for e in xai.edge_importance]
             if len(edge_ids) != len(set(edge_ids)) or not set(edge_ids) <= set(ids):
                 raise ValueError("XAI 거래 ID가 중복되거나 거래 목록에 없습니다.")
+            if xai.status == "completed":
+                if not all([xai.explanation_id, xai.method, xai.model_version]):
+                    raise ValueError("완료된 XAI에는 설명 ID, 방법, 모델 버전이 필요합니다.")
+                if xai.model_version != self.fraud_detection.model_version:
+                    raise ValueError("GNN 탐지 결과와 XAI 설명의 모델 버전이 다릅니다.")
+        if self.typology_analysis:
+            related = self.typology_analysis.related_transaction_ids
+            if len(related) != len(set(related)) or not set(related) <= set(ids):
+                raise ValueError("유형 분석의 관련 거래 ID가 중복되거나 거래 목록에 없습니다.")
         return self
 
 
-NonBlankText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+def result_source(model_version):
+    """버전의 mock 표시는 보존한다. 그 외에는 실측 결과라고 임의 인증하지 않는다."""
+    return "mock" if model_version and "mock" in model_version.lower() else "unspecified"
+
+
+def input_warnings(data: ReportInput) -> list[str]:
+    warnings = ["amount/currency는 API 기재 거래 금액이며, 실제 수취액·환전액은 별도로 확인하지 않았습니다."]
+    graph, xai, typology = data.subgraph, data.explanation, data.typology_analysis
+    if graph.analysis_start is None:
+        warnings.append("조회 시작·종료 시각이 없어 lookback_days로 분석 기간을 추정하지 않았습니다.")
+    if graph.is_truncated is None:
+        warnings.append("주변 거래의 생략 여부가 제공되지 않았습니다. 집계는 제공된 거래 목록에 한정합니다.")
+    elif graph.is_truncated:
+        warnings.append("일부 주변 거래가 생략되어 있습니다. 집계는 제공된 거래 목록에 한정합니다.")
+    if data.target_transaction.timestamp.utcoffset() is None:
+        warnings.append("거래 시각의 시간대가 제공되지 않았습니다.")
+    if any(t.timestamp > data.target_transaction.timestamp for t in graph.edges):
+        warnings.append("대상 거래 이후의 거래가 포함되어 있습니다. 이전 입금 집계에서는 제외했습니다.")
+    if result_source(data.fraud_detection.model_version) == "mock":
+        warnings.append("탐지 모델 버전에 mock 표시가 있어 예시 탐지 결과로 표시합니다.")
+    if xai is None:
+        warnings.append("XAI 결과가 없어 거래 사실에 기반한 초안을 생성합니다.")
+    elif xai.status != "completed":
+        warnings.append(f"XAI 상태가 {xai.status}이므로 중요도는 보고서와 LLM 입력에서 제외합니다.")
+    elif not xai.edge_importance:
+        warnings.append("XAI는 완료됐지만 제공된 중요 연결이 없습니다.")
+    if typology and typology.verification_status != "verified":
+        warnings.append("유형 분석은 검증 완료 상태가 아니므로 후보 정보로만 표시합니다.")
+    return warnings
 
 
 class Statement(StrictModel):
@@ -193,10 +296,10 @@ def display(value):
 
 
 def calculate_facts(data: ReportInput) -> dict:
-    """대상 송금 이전 입금을 통화별로 집계한다. 같은 시각의 순서는 추정하지 않는다."""
-    target = next(t for t in data.transactions if t.tx_id == data.target_tx_id)
-    incoming = [t for t in data.transactions if t.receiver == target.sender
-                and t.sender != target.sender and t.timestamp < target.timestamp]
+    """API 기재 거래 금액을 통화별로 합산한다. 수취액이나 같은 시각의 순서는 추정하지 않는다."""
+    target = data.target_transaction
+    incoming = [t for t in data.subgraph.edges if t.target == target.sender_account
+                and t.source != target.sender_account and t.timestamp < target.timestamp]
     facts = {}
 
     def add(key, label, value, unit, ids, formatted=None):
@@ -204,29 +307,30 @@ def calculate_facts(data: ReportInput) -> dict:
                       "evidence_ids": ids,
                       "display": formatted if formatted is not None else f"{value} {unit}".strip()}
 
-    add("target_id", "대상 거래 ID", target.tx_id, "", [target.tx_id], target.tx_id)
-    add("target_sender", "대상 송신 계좌", target.sender, "", [target.tx_id], target.sender)
-    add("target_receiver", "대상 수신 계좌", target.receiver, "", [target.tx_id], target.receiver)
-    add("target_time", "대상 거래 시각", target.timestamp.isoformat(), "", [target.tx_id], target.timestamp.isoformat(sep=" "))
-    add("target_amount", "대상 송금액", number(target.amount_paid), target.payment_currency,
-        [target.tx_id], f"{display(target.amount_paid)} {target.payment_currency}")
-    ids = [t.tx_id for t in incoming]
+    target_id = target.transaction_id
+    add("target_id", "대상 거래 ID", target_id, "", [target_id], target_id)
+    add("target_sender", "대상 송신 계좌", target.sender_account, "", [target_id], target.sender_account)
+    add("target_receiver", "대상 수신 계좌", target.receiver_account, "", [target_id], target.receiver_account)
+    add("target_time", "대상 거래 시각", target.timestamp.isoformat(), "", [target_id], target.timestamp.isoformat(sep=" "))
+    add("target_amount", "대상 거래 금액", number(target.amount), target.currency,
+        [target_id], f"{display(target.amount)} {target.currency}")
+    ids = [t.id for t in incoming]
     add("incoming_count", "대상 송금 이전 관련 입금 횟수", len(incoming), "건", ids)
-    add("incoming_accounts", "대상 송금 이전 입금 상대 계좌 수", len({t.sender for t in incoming}), "개", ids)
+    add("incoming_accounts", "대상 송금 이전 입금 상대 계좌 수", len({t.source for t in incoming}), "개", ids)
     totals = defaultdict(Decimal)
     currency_ids = defaultdict(list)
     for t in incoming:
-        totals[t.receiving_currency] += t.amount_received
-        currency_ids[t.receiving_currency].append(t.tx_id)
+        totals[t.currency] += t.amount
+        currency_ids[t.currency].append(t.id)
     for i, currency in enumerate(sorted(totals)):
         amount = totals[currency]
-        add(f"incoming_total_{i}", f"관련 입금 합계 ({currency})", number(amount), currency,
+        add(f"incoming_total_{i}", f"관련 유입 거래 기재 금액 합계 ({currency})", number(amount), currency,
             currency_ids[currency], f"{display(amount)} {currency}")
     if incoming:
         last_time = max(t.timestamp for t in incoming)
         gap = Decimal(str((target.timestamp - last_time).total_seconds()))
-        last_ids = [t.tx_id for t in incoming if t.timestamp == last_time]
-        add("gap_seconds", "마지막 관련 입금부터 대상 송금까지", number(gap), "초", last_ids + [target.tx_id])
+        last_ids = [t.id for t in incoming if t.timestamp == last_time]
+        add("gap_seconds", "마지막 관련 입금부터 대상 송금까지", number(gap), "초", last_ids + [target_id])
     return facts
 
 # 4. 소견 작성 프롬프트와 LLM 호출
@@ -242,13 +346,20 @@ observation은 제공된 거래에서 확인한 사실을, review_reason은 왜 
 숫자, 날짜, 계좌, 거래ID를 문장에 직접 쓰지 말고 반드시 {{fact_id}} 참조를 사용하세요.
 예: '대상 송금액은 {{target_amount}}이다.' 참조한 사실은 fact_claims에도 정확히 복사하세요.
 fact_claims의 target_amount는 반드시 포함하세요. 단위와 값은 바꾸지 마세요.
-XAI 설명과 근거 ID는 코드가 원본 important_edges에서 직접 삽입합니다.
+XAI 설명과 근거 ID·중요도는 코드가 완료된 explanation.edge_importance에서 직접 삽입합니다.
 statements에서는 XAI 설명을 작성하거나 중요도를 확률·범죄 원인으로 재해석하지 마세요.
+유형 분석과 검증 상태도 코드가 원본 typology_analysis에서 직접 삽입합니다.
+statements에 유형 판정을 다시 작성하지 마세요. unverified는 확인된 자금세탁 유형이 아닙니다.
+fraud_score는 의심 점수이지 검증된 범죄 확률이 아닙니다. 점수·유형 수치를 문장에 직접 쓰지 마세요.
+mock 버전의 탐지·설명·유형 결과는 예시이며 실제 모델이 발견한 사실로 서술하지 마세요.
 자료에 없는 가족관계, 직업, 차명계좌, 범죄자 역할, 불법행위, 법규 위반을 단정하지 마세요.
 Fan-in은 관찰 형태이지 자금세탁 확정 근거가 아닙니다.
 unknowns에는 검토 사유와 연결되는 미확인 정보와 필요한 증빙을 구체적으로 적으세요.
 확인 항목을 숫자 없이 쓰고, 빈 항목이나 이미 확인된 내용을 넣지 마세요.
 금액 합계는 통화별로 구분하며 관찰 범위 밖의 사실이나 계좌 잔액은 추정하지 마세요.
+amount/currency는 API 기재 거래 금액입니다. 실제 수취액·환전액과 동일하다고 추정하지 마세요.
+lookback_days는 조회 설정이며, 전체 기간의 거래가 모두 포함됐다는 의미가 아닙니다.
+모든 관찰은 제공된 거래 목록에 한정하세요. 입금과 송금이 동일 자금이라는 인과관계도 추정하지 마세요.
 이전 검증 오류가 있으면 근거에 맞게 수정하세요.
 """
 
@@ -257,7 +368,11 @@ def make_llm_writer(model, **structured_options) -> Callable:
     structured = model.with_structured_output(OpinionDraft, **structured_options)
 
     def write(data, facts, errors):
-        payload = {"evidence": data.model_dump(mode="json"), "facts": facts, "previous_errors": errors}
+        evidence = data.model_dump(mode="json")
+        if data.explanation and data.explanation.status != "completed":
+            evidence["explanation"]["edge_importance"] = []
+        payload = {"evidence": evidence, "facts": facts,
+                   "input_warnings": input_warnings(data), "previous_errors": errors}
         result = structured.invoke([
             {"role": "system", "content": REPORT_SYSTEM_PROMPT},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}])
@@ -269,7 +384,7 @@ def make_llm_writer(model, **structured_options) -> Callable:
 def verify_draft(data: ReportInput, facts: dict, draft: OpinionDraft) -> list[str]:
     """금액/단위/근거 링크/숫자 참조 검증. 자연어 의미 전체의 사실성을 보증하지 않는다."""
     errors = []
-    valid_ids = {t.tx_id for t in data.transactions}
+    valid_ids = {t.id for t in data.subgraph.edges}
     kinds = {stmt.kind for stmt in draft.statements}
     if "observation" not in kinds:
         errors.append("관찰 사실(observation)이 누락됨")
@@ -317,34 +432,123 @@ def table(headers, rows):
                      + ["| " + " | ".join(escape(c) for c in row) + " |" for row in rows])
 
 
-def render_report(data, facts, draft):
-    overview = table(["항목", "내용"], [
-        ["대상 거래", data.target_tx_id],
+def html_text(value):
+    return html.escape(str(value), quote=True)
+
+
+def html_table(headers, rows):
+    heads = "".join(f'<th scope="col">{html_text(h)}</th>' for h in headers)
+    body = "".join("<tr>" + "".join(f"<td>{html_text(v)}</td>" for v in row) + "</tr>" for row in rows)
+    return f'<div class="table-wrap"><table><thead><tr>{heads}</tr></thead><tbody>{body}</tbody></table></div>'
+
+
+REPORT_CSS = """
+*{box-sizing:border-box}body{margin:0;background:#edf2f4;color:#182f38;font:16px/1.6 system-ui,'Malgun Gothic',sans-serif}
+main{max-width:960px;margin:32px auto;background:white;padding:clamp(20px,5vw,54px);border-top:6px solid #11665e}
+h1{font-size:clamp(26px,4vw,39px);line-height:1.22;margin:8px 0 18px;letter-spacing:-.045em}
+h2{font-size:21px;border-bottom:1px solid #b8ccca;padding-bottom:7px;margin:32px 0 12px}
+h3{font-size:16px;margin:18px 0 4px}p{margin:4px 0 9px}main{overflow-wrap:anywhere}
+.meta,small{color:#466269}.meta{margin:0;font-weight:650}
+dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px}
+dl div{background:#f0f6f5;padding:12px 14px;border-left:3px solid #3b8b80}
+dt,small,th{font-size:14px}dd{margin:3px 0 0;font-size:18px;font-weight:650}
+table{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:8px;border-bottom:1px solid #d9e3e4;vertical-align:top}
+th{background:#f2f6f6;color:#34595a}.table-wrap{overflow-x:auto}
+ul{padding-left:22px}li{margin:5px 0}.observation{border-left:2px solid #b8ccca;padding-left:12px;margin:10px 0}
+@media(max-width:600px){main{margin:0}th,td{padding:5px}.table-wrap table{min-width:400px}}
+@page{size:A4;margin:15mm}@media print{body{background:white;font-size:10pt}main{margin:0;padding:0;max-width:none}
+h2,h3{break-after:avoid}tr,.observation{break-inside:avoid}.table-wrap{overflow:visible}table{font-size:9pt}thead{display:table-header-group}}
+"""
+
+
+def render_report(data, facts, draft, *, as_html=False):
+    grid = html_table if as_html else table
+    graph, detection, xai, typology = data.subgraph, data.fraud_detection, data.explanation, data.typology_analysis
+    observed_start = min(t.timestamp for t in graph.edges)
+    observed_end = max(t.timestamp for t in graph.edges)
+    overview_rows = [
+        ["대상 거래", data.target_transaction_id],
         ["송신 → 수신", f"{facts['target_sender']['value']} → {facts['target_receiver']['value']}"],
         ["거래 시각", facts["target_time"]["display"]],
-        ["대상 송금액", facts["target_amount"]["display"]],
-        ["분석 기간", f"{data.analysis_start.isoformat(sep=' ')} ~ {data.analysis_end.isoformat(sep=' ')}"],
-        ["제공된 거래 수", f"{len(data.transactions)}건"]])
+        ["대상 거래 금액", facts["target_amount"]["display"]],
+        ["GNN 의심 점수", detection.fraud_score],
+        ["알럿 여부", "대상" if detection.is_alert else "비대상"],
+        ["탐지 모델 버전", detection.model_version],
+        ["탐지 결과 출처", "예시(Mock)" if result_source(detection.model_version) == "mock" else "제공된 모델 결과"],
+        ["제공된 거래 수", f"{len(graph.edges)}건"],
+        ["제공 거래의 최초·최종 시각", f"{observed_start.isoformat(sep=' ')} ~ {observed_end.isoformat(sep=' ')}"],
+        ["주변 거래 조회 설정", f"{graph.hops}홉 / lookback_days={graph.lookback_days} (전체 거래 포함을 보장하지 않음)"],
+    ]
+    if graph.analysis_start is not None:
+        overview_rows.append(["명시된 조회 기간", f"{graph.analysis_start.isoformat(sep=' ')} ~ {graph.analysis_end.isoformat(sep=' ')}"])
+    warnings = input_warnings(data)
     fact_rows = [[f["label"], f["display"], ", ".join(f["evidence_ids"]) or "제공 범위 내 집계"]
                  for key, f in facts.items() if key.startswith("incoming_") or key == "gap_seconds"]
     paragraphs = []
     labels = {"observation": "관찰 사실", "review_reason": "추가 검토 사유"}
     for stmt in draft.statements:
-        expanded = TOKEN.sub(lambda m: facts[m[1]]["display"], stmt.text)
-        paragraphs.append(f"**{labels[stmt.kind]}**\n\n" + escape(expanded)
-                          + "\n\n근거 거래: " + ", ".join(escape(i) for i in stmt.evidence_ids))
-    # LLM의 선택/누락에 의존하지 않고 입력 검증을 마친 XAI 연결을 직접 반영한다.
-    if data.xai and data.xai.important_edges:
-        origin = "예시 XAI 결과" if data.xai.source == "mock" else "제공된 GNNExplainer 결과"
-        paragraphs.append("**모델 설명 근거**\n\n" + f"{origin}에서는 "
-                          + ", ".join(escape(e.tx_id) for e in data.xai.important_edges)
-                          + " 연결이 대상 거래의 예측을 설명하는 중요 연결로 제시되었다.")
-    evidence = table(["거래 ID", "송신", "수신", "시각", "지급액·통화", "수취액·통화"], [
-        [t.tx_id, t.sender, t.receiver, t.timestamp.isoformat(sep=" "),
-         f"{display(t.amount_paid)} {t.payment_currency}", f"{display(t.amount_received)} {t.receiving_currency}"]
-        for t in sorted(data.transactions, key=lambda t: (t.timestamp, t.tx_id))])
+        def expand(match):
+            fact = facts[match[1]]
+            suffix = match[2] or ""
+            return fact["display"] + ("" if suffix.strip() == fact["unit"] else suffix)
+
+        expanded = re.sub(TOKEN.pattern + r"([ ]*(?:건|개))?", expand, stmt.text)
+        if as_html:
+            paragraphs.append(f'<div class="observation"><h3>{labels[stmt.kind]}</h3><p>{html_text(expanded)}</p>'
+                              f'<small>근거 거래 · {html_text(", ".join(stmt.evidence_ids))}</small></div>')
+        else:
+            paragraphs.append(f"**{labels[stmt.kind]}**\n\n" + escape(expanded)
+                              + "\n\n근거 거래: " + ", ".join(escape(i) for i in stmt.evidence_ids))
+    # 모델 수치·검증 상태는 LLM의 선택/누락에 의존하지 않고 검증된 입력에서 직접 표시한다.
+    if xai and xai.status == "completed":
+        origin = "예시 XAI 결과(Mock)" if result_source(xai.model_version) == "mock" else "제공된 XAI 결과"
+        meta = f"{origin} / 방법: {xai.method} / 설명 ID: {xai.explanation_id} / 모델 버전: {xai.model_version}"
+        xai_text = ("<h3>모델 설명 근거</h3><p>" + html_text(meta) + "</p>") if as_html else "**모델 설명 근거**\n\n" + escape(meta)
+        if xai.edge_importance:
+            xai_text += "\n\n" + grid(["거래 ID", "중요도"], [
+                [e.transaction_id, e.importance] for e in xai.edge_importance])
+            xai_text += "\n\n중요도는 제공된 모델 설명 값이며, 범죄 확률이나 연결 제거에 따른 점수 변화가 아니다."
+        else:
+            xai_text += "\n\n완료된 분석에 제공된 중요 연결이 없다."
+        paragraphs.append(xai_text)
+    if typology:
+        paragraphs.append(("<h3>유형 분석 참고 정보</h3>" if as_html else "**유형 분석 참고 정보**\n\n") + grid(["항목", "제공된 값"], [
+            ["후보 유형", typology.predicted_type],
+            ["모듈 신뢰도 값", typology.confidence],
+            ["검증 상태", typology.verification_status],
+            ["모델 버전", typology.model_version],
+            ["출처", "예시(Mock)" if result_source(typology.model_version) == "mock" else "제공된 유형 분석 결과"],
+            ["관련 거래", ", ".join(typology.related_transaction_ids)]])
+            + "\n\n유형 분석 모듈이 제공한 후보 정보와 검증 상태를 그대로 표시하였다. 이 보고서가 해당 유형을 독립적으로 검증한 것은 아니다.")
+    evidence = grid(["거래 ID", "송신", "수신", "시각", "거래 금액·통화", "대상 여부"], [
+        [t.id, t.source, t.target, t.timestamp.isoformat(sep=" "),
+         f"{display(t.amount)} {t.currency}", "대상" if t.is_target else "관련"]
+        for t in sorted(graph.edges, key=lambda t: (t.timestamp, t.id))])
+    facts_table = grid(["관찰 항목", "계산 결과", "근거 거래"], fact_rows)
+    if as_html:
+        summary_keys = {"송신 → 수신", "대상 거래 금액", "GNN 의심 점수"}
+        cards = "".join(f"<div><dt>{html_text(k)}</dt><dd>{html_text(v)}</dd></div>"
+                        for k, v in overview_rows if k in summary_keys)
+        details = html_table(["항목", "내용"], [(k, v) for k, v in overview_rows if k not in summary_keys and k != "대상 거래"])
+        warning_list = "".join(f"<li>{html_text(w)}</li>" for w in warnings)
+        unknown_list = "".join(f"<li>{html_text(u)}</li>" for u in draft.unknowns)
+        case_id = html_text(data.target_transaction_id)
+        origin = " · 예시 탐지 결과" if result_source(detection.model_version) == "mock" else ""
+        return f"""<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>의심거래보고서 초안 · {case_id}</title><style>{REPORT_CSS}</style></head>
+<body><main><header><p class="meta">대상 거래 {case_id}{origin}</p><h1>의심거래보고서 초안</h1><dl>{cards}</dl></header>
+<h2>관찰 패턴</h2><p>제공된 거래 목록을 기준으로 계산했습니다.</p>{facts_table}
+<h2>검토 소견</h2>{''.join(paragraphs)}
+<h2>미확인 사항</h2><ul>{unknown_list}</ul>
+<h2>증빙 거래</h2>{evidence}
+<h2>분석 범위 및 탐지 정보</h2>{details}<ul>{warning_list}</ul>
+</main></body></html>"""
+    overview = table(["항목", "내용"], overview_rows)
+    overview += "\n\n입력 범위 및 처리 안내:\n" + "\n".join("- " + escape(w) for w in warnings)
     return Template(REPORT_TEMPLATE).substitute(
-        overview=overview, facts_table=table(["관찰 항목", "계산 결과", "근거 거래"], fact_rows),
+        overview=overview, facts_table=facts_table,
         opinion="\n\n".join(paragraphs), unknowns="\n".join("- " + escape(u) for u in draft.unknowns),
         evidence_table=evidence)
 
@@ -363,10 +567,11 @@ class ReportState(TypedDict, total=False):
     status: str
     verification_passed: bool
     final_report_md: str | None
+    final_report_html: str | None
 
 
 def build_report_graph(writer, max_rewrites=0):
-    if not 0 <= max_rewrites <= 10:
+    if type(max_rewrites) is not int or not 0 <= max_rewrites <= 10:
         raise ValueError("재작성 횟수는 0~10 범위로 지정하세요(구현 보호 한도).")
 
     def fact_node(state):
@@ -387,7 +592,8 @@ def build_report_graph(writer, max_rewrites=0):
                 "trace": state["trace"] + ["write_opinion"]}
 
     def verify_node(state):
-        # 3. 원본과 대조하고, 통과하면 고정 Markdown 양식에 결과를 배치한다.
+        # 3. 검증을 통과한 동일한 초안으로 화면용 HTML과 평가용 텍스트를 만든다.
+        report_html = None
         data = ReportInput.model_validate(state["input_data"])
         if state["generation_error"]:
             errors = ["소견 생성 또는 출력 형식 검증 실패. 모델 설정·인증·연결 상태를 확인하세요."]
@@ -396,9 +602,11 @@ def build_report_graph(writer, max_rewrites=0):
             draft = OpinionDraft.model_validate(state["draft"])
             errors = verify_draft(data, state["facts"], draft)
             report = None if errors else render_report(data, state["facts"], draft)
+            if not errors:
+                report_html = render_report(data, state["facts"], draft, as_html=True)
         return {"errors": errors, "verification_passed": not errors,
                 "status": "needs_review" if errors else "validated_draft",
-                "final_report_md": report, "trace": state["trace"] + ["verify_report"]}
+                "final_report_md": report, "final_report_html": report_html, "trace": state["trace"] + ["verify_report"]}
 
     def route(state):
         if state["errors"] and state["attempts"] <= max_rewrites:
@@ -420,27 +628,36 @@ def generate_report(input_data, *, writer, max_rewrites=0, mode="llm"):
     data = ReportInput.model_validate(input_data)  # 입력 오류는 API 담당자가 422 등으로 매핑
     result = build_report_graph(writer, max_rewrites).invoke(
         {"input_data": data.model_dump(mode="json")}, config={"recursion_limit": 40})
-    return {"case_id": data.case_id, "target_tx_id": data.target_tx_id,
-            "mode": mode, "data_source": data.data_source, "score_source": data.score_source,
-            "xai_source": data.xai.source if data.xai else None,
+    return {"case_id": data.target_transaction_id, "target_tx_id": data.target_transaction_id,
+            "target_transaction_id": data.target_transaction_id,
+            "input_schema_version": "team-common-v1",
+            "mode": mode, "data_source": "unspecified",
+            "score_source": result_source(data.fraud_detection.model_version),
+            "xai_source": result_source(data.explanation.model_version) if data.explanation else None,
+            "warnings": input_warnings(data),
+            "source_metadata": {
+                "fraud_detection": data.fraud_detection.model_dump(mode="json"),
+                "explanation": data.explanation.model_dump(mode="json") if data.explanation else None,
+                "typology_analysis": data.typology_analysis.model_dump(mode="json") if data.typology_analysis else None,
+            },
             "human_review_required": True,
             "semantic_review_status": "not_evaluated",
             "verification_scope": "structured_values_evidence_links_and_literal_digits_only",
-            **{k: result[k] for k in ["status", "verification_passed", "errors", "attempts", "trace", "facts", "draft", "final_report_md"]}}
+            **{k: result[k] for k in ["status", "verification_passed", "errors", "attempts", "trace", "facts", "draft", "final_report_md", "final_report_html"]}}
 
 # 8. 대시보드가 호출하는 함수
 
 def generate_str_report(
     payload: dict, *, model_name: str = DEFAULT_MODEL, max_rewrites: int = 0
 ) -> dict:
-    """공통 사례 JSON → 검증 결과와 final_report_md.
+    """팀 공통 JSON → 검증 결과, warnings와 final_report_html. 네트워크 데이터 조회는 호출자 담당.
 
     입력 오류는 Pydantic ValidationError, 키/모델 초기화 오류는 예외로 반환한다.
     생성 또는 검증 실패 시 final_report_md=None과 errors 목록을 반환한다.
     키는 str_api_config.py 또는 OPENAI_API_KEY 환경변수에서 읽는다.
     """
     data = ReportInput.model_validate(payload)
-    if not isinstance(max_rewrites, int) or not 0 <= max_rewrites <= 10:
+    if type(max_rewrites) is not int or not 0 <= max_rewrites <= 10:
         raise ValueError("max_rewrites는 0~10 사이 정수여야 합니다.")
     started = perf_counter()
     model = create_openai_model(model_name)
@@ -457,7 +674,7 @@ def generate_str_report(
 # 9. 터미널에서 단독 실행 (import할 때는 실행되지 않음)
 
 def main():
-    parser = argparse.ArgumentParser(description="거래 JSON으로 STR Markdown 초안을 생성합니다.")
+    parser = argparse.ArgumentParser(description="거래 JSON으로 STR HTML 초안을 생성합니다.")
     parser.add_argument("--input", type=Path, default=ROOT / "input_example.json")
     parser.add_argument("--output", type=Path, default=ROOT / "outputs")
     parser.add_argument("--model", default=DEFAULT_MODEL)
@@ -466,14 +683,29 @@ def main():
     try:
         payload = json.loads(args.input.read_text(encoding="utf-8-sig"))
         result = generate_str_report(payload, model_name=args.model, max_rewrites=args.max_rewrites)
-    except Exception:
-        parser.error("입력 JSON, 설치 패키지, str_api_config.py의 OpenAI API 키와 모델 설정을 확인하세요.")
+    except FileNotFoundError:
+        parser.error("입력 JSON 파일을 찾을 수 없습니다. --input 경로를 확인하세요.")
+    except json.JSONDecodeError as exc:
+        parser.error(f"입력 JSON 문법 오류: {exc.lineno}행 {exc.colno}열을 확인하세요.")
+    except ModuleNotFoundError as exc:
+        package = {"langchain_openai": "langchain-openai"}.get(exc.name, exc.name)
+        parser.error(f"현재 Python 환경에 필요한 패키지가 없습니다: {package}. "
+                     "프로젝트 최상위 폴더에서 python -m pip install -r str_report/requirements.txt 를 실행하세요.")
+    except ValidationError as exc:
+        fields = [".".join(str(part) for part in item["loc"]) or "입력 전체"
+                  for item in exc.errors(include_input=False, include_context=False, include_url=False)]
+        parser.error("입력 또는 모델 설정의 자료형·연결 검증 실패. 확인할 항목: " + ", ".join(fields[:8]))
+    except Exception as exc:
+        # 원본 예외 메시지에는 키·요청 정보가 포함될 수 있으므로 종류만 표시한다.
+        parser.error(f"초기화 실패({type(exc).__name__}). str_api_config.py의 API 키 설정과 모델 설정을 확인하세요.")
     run_dir = args.output / uuid4().hex[:12]
     run_dir.mkdir(parents=True)
     (run_dir / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-    if result["final_report_md"]:
-        (run_dir / "str_report.md").write_text(result["final_report_md"], encoding="utf-8")
-    print(json.dumps({"status": result["status"], "output": str(run_dir.resolve())}, ensure_ascii=False))
+    report_path = run_dir / "str_report.html"
+    if result["final_report_html"]:
+        report_path.write_text(result["final_report_html"], encoding="utf-8")
+    print(json.dumps({"status": result["status"], "output": str(run_dir.resolve()),
+                      "html": str(report_path.resolve()) if result["final_report_html"] else None}, ensure_ascii=False))
     for error in result["errors"]:
         print(error)
     raise SystemExit(0 if result["verification_passed"] else 2)
