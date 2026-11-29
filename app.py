@@ -111,6 +111,21 @@ graph = (graph_response or {}).get("graph", {})
 nodes = graph.get("nodes", [])
 edges = graph.get("edges", [])
 
+if graph_response:
+    st.write({
+        "원본 계좌 수": graph_response.get("snapshot_node_count"),
+        "복원 계좌 수": len(nodes),
+        "원본 거래 수": graph_response.get("snapshot_edge_count"),
+        "복원 거래 수": len(edges),
+        "누락 거래 수": len(
+            graph_response.get("missing_transaction_ids", [])
+        ),
+        "누락 거래 ID": graph_response.get("missing_transaction_ids"),
+        "hops": graph.get("hops"),
+        "lookback_days": graph.get("lookback_days"),
+    })
+
+
 
 # ─── 3. 원본 프로토타입: 숫자 카드 / 추이 / 거래 선택 ─────────────────
 k1, k2, k3, k4 = st.columns(4)
