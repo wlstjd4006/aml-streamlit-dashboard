@@ -18,35 +18,74 @@ from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 
+
 def make_payload(alert: dict, graph_response: dict) -> dict:
-    """팀 C의 ReportInput에 맞는 JSON을 실제 Graph 응답으로 생성."""
     graph = graph_response["graph"]
+    snapshot = graph_response.get("graph_snapshot", {})
     target_id = str(alert["transaction_id"])
-    transactions = []
+
+    # 실제 그래프 조회 설정 확인
+    hops = graph.get("hops", snapshot.get("hops"))
+    lookback_days = graph.get(
+        "lookback_days", snapshot.get("lookback_days")
+    )
+
+    if hops is None or lookback_days is None:
+        raise ValueError("그래프의 실제 조회 설정이 필요합니다.")
+
+    # 관련 거래 변환
+    edges = []
+
     for edge in graph["edges"]:
-        transactions.append({
-            "tx_id": str(edge["id"]),
-            "sender": str(edge["source"]),
-            "receiver": str(edge["target"]),
-            "timestamp": str(edge["timestamp"]),
-            "amount_paid": str(edge["amount"]),
-            "payment_currency": str(edge["currency"]),
-            "amount_received": str(edge["amount"]),
-            "receiving_currency": str(edge["currency"]),
+        edges.append({
+            "id": str(edge["id"]),
+            "source": str(edge["source"]),
+            "target": str(edge["target"]),
+            "amount": edge["amount"],
+            "currency": str(edge["currency"]),
+            "timestamp": edge["timestamp"],
+            "is_target": str(edge["id"]) == target_id,
         })
-    if not any(t["tx_id"] == target_id for t in transactions):
+
+    if not any(e["id"] == target_id for e in edges):
         raise ValueError("대상 거래가 선택 그래프에 없습니다.")
+
     return {
-        "case_id": f"fraudgt_demo_{target_id}_h2_d7",
-        "data_source": "synthetic_demo",
-        "target_tx_id": target_id,
-        "analysis_start": graph["window_start"],
-        "analysis_end": graph["window_end"],
-        "transactions": transactions,
-        "anomaly_score": float(alert["fraud_score"]),
-        "score_source": "mock",
-        "xai": None,
+        "target_transaction_id": target_id,
+
+        "target_transaction": {
+            "transaction_id": target_id,
+            "timestamp": alert["timestamp"],
+            "sender_account": str(alert["sender_account"]),
+            "receiver_account": str(alert["receiver_account"]),
+            "amount": alert["amount"],
+            "currency": str(alert["currency"]),
+        },
+
+        "fraud_detection": {
+            "model_version": alert["model_version"],
+            "fraud_score": float(alert["fraud_score"]),
+            "is_alert": alert["is_alert"],
+        },
+
+        "subgraph": {
+            "hops": hops,
+            "lookback_days": lookback_days,
+            "nodes": [
+                {"id": str(node["id"])}
+                for node in graph["nodes"]
+            ],
+            "edges": edges,
+            "is_truncated": (
+                True if graph_response.get("missing_transaction_ids")
+                else None
+            ),
+        },
+
+        "explanation": None,
+        "typology_analysis": None,
     }
+
 
 
 def report_ready() -> bool:
