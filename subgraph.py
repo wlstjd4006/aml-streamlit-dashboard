@@ -14,6 +14,9 @@ def build_subgraph(explanation: dict, transactions_by_id: dict, target_id: str) 
     if not isinstance(snapshot, dict):
         raise ValueError("graph_snapshot이 없는 XAI 응답입니다.")
 
+    hops = snapshot.get("hops")
+    lookback_days = snapshot.get("lookback_days")
+
     tx_ids = snapshot.get("edge_transaction_ids")
     account_ids = snapshot.get("node_account_ids")
     if not isinstance(tx_ids, list) or not isinstance(account_ids, list):
