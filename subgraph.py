@@ -61,6 +61,8 @@ def build_subgraph(explanation: dict, transactions_by_id: dict, target_id: str) 
             # 이 구간은 확보한 거래의 최소/최대 시각. 원래 Graph API의 탐색 범위와 다를 수 있다.
             "window_start": start,
             "window_end": end,
+            "hops": hops,
+            "lookback_days": lookback_days,
         },
         "data_source": "results_explanation",
         "graph_snapshot": snapshot,
