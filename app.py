@@ -141,7 +141,7 @@ with right:
         st.markdown(f"**현재 선택:** `{escape(selected_id)}`")
         st.write(f"송금: **{selected_alert.get('sender_account', '-')} → {selected_alert.get('receiver_account', '-')}**")
         st.write(f"금액: **{float(selected_alert.get('amount', 0)):,.2f} {selected_alert.get('currency', '')}**")
-        st.write(f"Mock 이상 점수: **{score:.2f}**")
+        st.write(f"GNN 이상 점수: **{score:.2f}**")
         st.caption("다른 거래를 선택하면 자동으로 화면을 갱신합니다.")
 
 
