@@ -217,4 +217,5 @@ def get_graph(transaction_id: str) -> dict:
     graph = build_subgraph(explanation, by_id, transaction_id)
     if not graph["graph"]["edges"]:
         raise RuntimeError("관계도를 그릴 거래 상세 정보를 확보하지 못했습니다.")
+    graph["explanation"] = explanation
     return graph
