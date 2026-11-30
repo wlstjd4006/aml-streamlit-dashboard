@@ -12,7 +12,7 @@ import streamlit.components.v1 as components
 
 from api import get_alerts, get_graph
 from ledger import database_path, overview, period_stats
-from reporting import create_report_formats, report_ready, to_pdf
+from reporting import create_report_formats, report_ready
 
 
 st.set_page_config(page_title="이상거래 탐지 대시보드", layout="wide")
@@ -143,42 +143,6 @@ cy.on('tap','node',ev=>{document.getElementById('info').textContent='계좌 ID: 
 
 
 
-def report_panel(alert, graph, generate):
-    """거래 ID별로 초안과 편집 상태를 분리한다."""
-    tx = alert["transaction_id"]
-    drafts = st.session_state.setdefault("str_drafts", {})
-    originals = st.session_state.setdefault("str_original_html", {})
-    key = f"edit_{tx}"
-    if not report_ready():
-        st.caption("STR 초안 생성에는 서버의 OpenAI API 키가 필요합니다.")
-    if generate and graph and report_ready():
-        try:
-            with st.spinner("거래 근거를 검증하고 초안을 작성하는 중…"):
-                draft, html = create_report_formats(alert, graph)
-            originals[tx] = html
-            drafts[tx] = draft
-            st.session_state[key] = draft
-        except Exception as exc:
-            st.error(f"보고서 생성 실패: {exc}")
-    if tx in originals:
-        html = originals[tx]
-        st.download_button("생성 원본 HTML 다운로드", html.encode("utf-8"),
-                           f"STR_{tx}.html", "text/html", key=f"html_{tx}")
-        with st.expander("생성 원본 HTML 미리보기", expanded=True):
-            components.html(html, height=680, scrolling=True)
-    if tx in drafts:
-        if key not in st.session_state:
-            st.session_state[key] = drafts[tx]
-        edited = st.text_area("STR 초안 검토 및 편집", key=key, height=320)
-        drafts[tx] = edited
-        with st.expander("편집본 미리보기"):
-            st.markdown(edited)
-        try:
-            st.download_button("편집본 PDF 다운로드", to_pdf(edited), f"STR_{tx}.pdf", "application/pdf")
-        except Exception as exc:
-            st.error(f"PDF 생성 실패: {exc}")
-
-
 # 얇은 표 안의 체크박스와 보고서 버튼이 같은 거래 ID를 Streamlit에 전달한다.
 render_table = components.declare_component(
     "fraud_alert_table", path=str(Path(__file__).parent / "alert_table")
@@ -208,15 +172,16 @@ def alert_list(alerts, start, end):
     event = render_table(rows=rows, initial=initial, ready=report_ready(),
                          total=summary if len(totals) == 1 else f"{len(totals)}개 통화",
                          totalDetail=summary, types=len({r["typology"] for r in rows} - {"미제공"}),
+                         response=st.session_state.get("report_response"),
                          key=f"alerts_{start}_{end}", default=None)
     selected = by_id.get(event["id"] if event else initial)
-    generate = False
+    request = None
     if selected and event and event["action"] == "report" and report_ready():
         # 입력 위젯이 다시 그려질 때 같은 보고서를 두 번 생성하지 않는다.
         if event["event"] != st.session_state.get("last_report_event"):
             st.session_state["last_report_event"] = event["event"]
-            generate = True
-    return selected, generate
+            request = event["event"]
+    return selected, request
 
 
 def main():
@@ -254,13 +219,13 @@ def main():
         st.caption("파란 선은 일별 거래 수, 붉은 점은 경보 발생일입니다.")
         trend(start, end, daily, alerts)
 
-    alert, generate = None, False
+    alert, request = None, None
     graph_col, list_col = st.columns([1, 2.45])
     with list_col, st.container(border=True, key="alert_panel"):
         st.markdown("#### 이상거래 탐지 내역")
         if alerts:
             st.caption("위험도순으로 정렬된 거래입니다. 계좌를 선택하면 왼쪽에 관계망이 표시됩니다.")
-            alert, generate = alert_list(alerts, start, end)
+            alert, request = alert_list(alerts, start, end)
         else:
             st.info("경보 조회에 실패했습니다." if api_error else "선택 기간에 탐지된 거래가 없습니다.")
 
@@ -280,17 +245,24 @@ def main():
                 st.markdown('<div class="network-stats">' + "".join(
                     f"<div><b>{n:,}</b><small>{label}</small></div>" for n, label in stats
                 ) + "</div>", unsafe_allow_html=True)
-                with st.expander("전체 그래프 보기"):
-                    show_network(data["nodes"], data["edges"], alerts, height=460)
             except (ValueError, RuntimeError) as exc:
                 st.warning(str(exc))
                 st.button("관계망 다시 조회", key="retry_graph")
         else:
             st.caption("탐지 내역에서 거래를 체크하면 계좌 관계망이 표시됩니다.")
 
-    if alert and (generate or alert["transaction_id"] in st.session_state.get("str_drafts", {})):
-        with list_col, st.container(border=True, key="report_panel"):
-            report_panel(alert, graph, generate)
+    # 표가 보낸 클릭 ID에 결과를 묶어, 재실행 때 같은 파일이 두 번 내려가지 않게 한다.
+    if alert and request:
+        response = {"event": request, "id": alert["transaction_id"]}
+        try:
+            if graph is None:
+                raise RuntimeError("관계망을 불러온 후 다시 시도해 주세요.")
+            with st.spinner("HTML 보고서를 준비하고 있습니다…"):
+                _, response["html"] = create_report_formats(alert, graph)
+        except Exception as exc:
+            response["error"] = f"보고서 생성 실패: {exc}"
+        st.session_state["report_response"] = response
+        st.rerun()
 
 
 main()
