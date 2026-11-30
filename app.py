@@ -249,7 +249,7 @@ def main():
     with list_col, st.container(border=True, key="alert_panel"):
         st.markdown("#### 이상거래 탐지 내역")
         if alerts:
-            st.caption("위험도순으로 정렬된 거래입니다. 계좌를 선택하면 왼쪽에 관계망이 표시됩니다.")
+            st.caption("탐지된 이상거래를 위험도별로 확인하세요")
             alert = alert_list(alerts, start, end)
         else:
             st.info("경보 조회에 실패했습니다." if api_error else "선택 기간에 탐지된 거래가 없습니다.")
