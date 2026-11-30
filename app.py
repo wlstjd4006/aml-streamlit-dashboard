@@ -1,5 +1,7 @@
 """이상거래 대시보드: 기간 요약 → 탐지 목록 → 관계망 → STR 초안."""
 from collections import Counter
+from decimal import Decimal
+from pathlib import Path
 from html import escape
 import json
 
@@ -32,10 +34,10 @@ st.markdown("""
 .kpi strong {display:block; font-size:1.9rem; line-height:1.45; color:#172236}
 .kpi span {font-size:.78rem}
 .st-key-trend_panel { margin-top: 16px; }
-.alert-entry {padding:6px 10px 8px;border-left:3px solid;line-height:1.55;overflow-wrap:anywhere}
-.alert-entry strong {font-size:.91rem}
-.alert-entry span {display:inline-block;border-radius:1rem;padding:1px 8px;font-size:.8rem}
-.alert-entry small {display:block;color:#526078}
+.network-stats{display:grid;grid-template-columns:repeat(3,1fr);margin:4px 0 10px}
+.network-stats div{padding-left:10px;border-left:1px solid #e7eaf0}.network-stats div:first-child{padding:0;border:0}
+.network-stats b,.network-stats small{display:block}.network-stats small{color:#66748a;font-size:11px}
+.st-key-alert_panel,.st-key-graph_panel{padding:14px!important}
 </style>""", unsafe_allow_html=True)
 
 # 반복 조회는 잠시 캐시한다. API 오류는 0건으로 저장하지 않는다.
@@ -81,11 +83,11 @@ def risk_style(score):
     if score is None:
         return "점수 미확인", "#64748b", "#eef1f5"
     if score >= 0.90:
-        return "고위험", "#bd364b", "#fff0f2"
-    return "경보", "#965600", "#fff4dd"
+        return "고위험", "#cc374c", "#fff0f2"
+    return "경보", "#b8660c", "#fff4dd"
 
 
-def show_network(nodes, edges, alerts):
+def show_network(nodes, edges, alerts, height=245):
     """Graph API의 nodes/edges를 웹브라우저의 Cytoscape.js에 전달합니다."""
     scores = {a["transaction_id"]: a["fraud_score"] for a in alerts}
     account_scores = {}
@@ -113,8 +115,11 @@ def show_network(nodes, edges, alerts):
     html = """<!doctype html><html><head><meta charset="utf-8">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.30.4/cytoscape.min.js"></script>
 <style>body{margin:0;font:12px sans-serif;background:#111827;color:white}
-#cy{height:335px}#info{background:#1e293b;padding:10px;min-height:20px}</style>
-</head><body><div id="cy"></div><div id="info">계좌 또는 송금선을 클릭해 상세 정보를 확인하세요.</div>
+body{position:relative;border-radius:9px;overflow:hidden;background:#101219}
+#cy{height:__HEIGHT__px;background-image:linear-gradient(#ffffff09 1px,transparent 1px),linear-gradient(90deg,#ffffff09 1px,transparent 1px);background-size:56px 56px}
+#legend,#info{position:absolute;background:#10131dec;color:#e8ecf4;font-size:10px;border-radius:5px;padding:5px 7px;pointer-events:none}
+#legend{top:8px;left:8px;line-height:1.7}#info{bottom:7px;left:7px;max-width:85%;overflow-wrap:anywhere}#info:empty{display:none}</style>
+</head><body><div id="cy"></div><div id="legend"><b style="color:#ee5265">●</b> 고위험 경보<br><b style="color:#e3942a">●</b> 경보<br><b style="color:#8996ab">●</b> 점수 미확인</div><div id="info"></div>
 <script>
 const items=__DATA__;
 if(typeof cytoscape==='undefined'){
@@ -124,17 +129,17 @@ const cy=cytoscape({container:document.getElementById('cy'),elements:items,
  layout:{name:'cose',animate:false,padding:32},
  style:[
   {selector:'node',style:{'label':'','background-color':'data(color)','color':'white',
-    'text-valign':'center','text-halign':'center','width':38,'height':38}},
-  {selector:'edge',style:{'width':2,'line-color':'#8191a9','target-arrow-color':'#8191a9',
+    'text-valign':'center','text-halign':'center','width':20,'height':20,'border-width':1,'border-color':'#abb5c7'}},
+  {selector:'edge',style:{'width':1.4,'line-color':'#586980','target-arrow-color':'#8191a9',
     'target-arrow-shape':'triangle','curve-style':'bezier','opacity':0.85}},
-  {selector:'edge.target',style:{'width':5,'line-color':'#ef4444','target-arrow-color':'#ef4444'}}]});
+  {selector:'edge.target',style:{'width':3,'line-style':'dashed','line-color':'#ef4444','target-arrow-color':'#ef4444'}}]});
 cy.on('tap','edge',ev=>{const d=ev.target.data();
  document.getElementById('info').textContent=d.id+' · '+ev.target.source().data('label')+' → '+ev.target.target().data('label')+
  ' · '+Number(d.amount).toLocaleString('ko-KR')+' '+d.currency;});
 cy.on('tap','node',ev=>{document.getElementById('info').textContent='계좌 ID: '+ev.target.data('label')+' · '+ev.target.data('risk');});
 }
 </script></body></html>""".replace("__DATA__", data)
-    components.html(html, height=385, scrolling=False)
+    components.html(html.replace("__HEIGHT__", str(height)), height=height + 2, scrolling=False)
 
 
 
@@ -166,40 +171,44 @@ def report_panel(alert, graph, generate):
             st.error(f"PDF 생성 실패: {exc}")
 
 
-def choose_alert(tx, ids, from_button=False):
-    """한 번에 한 거래만 선택한다. 보고서 버튼도 같은 행의 체크를 활성화한다."""
-    selected = tx if from_button or st.session_state.get("pick_" + tx) else None
-    for item in ids:
-        st.session_state["pick_" + item] = item == selected
-    st.session_state["selected_alert"] = selected
+# 얇은 표 안의 체크박스와 보고서 버튼이 같은 거래 ID를 Streamlit에 전달한다.
+render_table = components.declare_component(
+    "fraud_alert_table", path=str(Path(__file__).parent / "alert_table")
+)
 
 
-def alert_list(alerts):
-    ids = [a["transaction_id"] for a in alerts]
+def alert_list(alerts, start, end):
+    ordered = sorted(alerts, key=lambda a: a["fraud_score"], reverse=True)
+    by_id = {a["transaction_id"]: a for a in ordered}
+    totals = Counter()
+    rows = []
+    for a in ordered:
+        risk, ink, _ = risk_style(a["fraud_score"])
+        stamp = pd.Timestamp(a["timestamp"]).tz_convert("UTC")
+        amount = Decimal(str(a["amount"]))
+        totals[a["currency"]] += amount
+        rows.append(dict(
+            id=a["transaction_id"], sender=account_label(str(a["sender_account"])),
+            receiver=account_label(str(a["receiver_account"])), score=a["fraud_score"],
+            date=stamp.strftime("%m.%d %H:%M"), fullDate=stamp.isoformat(),
+            amount=f"{amount:,} {a['currency']}", typology=a.get("predicted_typology") or "미제공",
+            risk=risk, ink=ink,
+        ))
+    # 통화가 다르면 금액을 합산하지 않는다.
+    summary = " · ".join(f"{v:,} {k}" for k, v in sorted(totals.items()))
+    initial = rows[0]["id"]
+    event = render_table(rows=rows, initial=initial, ready=report_ready(),
+                         total=summary if len(totals) == 1 else f"{len(totals)}개 통화",
+                         totalDetail=summary, types=len({r["typology"] for r in rows} - {"미제공"}),
+                         key=f"alerts_{start}_{end}", default=None)
+    selected = by_id.get(event["id"] if event else initial)
     generate = False
-    for item in alerts:
-        tx = item["transaction_id"]
-        risk, ink, fill = risk_style(item["fraud_score"])
-        sender = escape(account_label(str(item["sender_account"])))
-        receiver = escape(account_label(str(item["receiver_account"])))
-        stamp = pd.Timestamp(item["timestamp"]).tz_convert("UTC").strftime("%Y-%m-%d %H:%M:%S")
-        typology = escape(str(item.get("predicted_typology") or "미제공"))
-        amount = escape(f'{item["amount"]:,} {item["currency"]}')
-        choice, detail, action = st.columns([1, 7, 2.5])
-        choice.checkbox(f"{tx} 선택", key="pick_" + tx, label_visibility="collapsed",
-                        on_change=choose_alert, args=(tx, ids))
-        detail.markdown(f"""
-<div class="alert-entry" style="border-color:{ink}">
-  <strong>송금 {sender} → 수취 {receiver}</strong>
-  <span style="color:{ink};background:{fill}">{risk} · {item['fraud_score']:.3f}</span>
-  <small>거래 일시 (UTC) · {stamp}</small>
-  <small>거래 금액 · {amount}　 유형 후보 · {typology}</small>
-</div>""", unsafe_allow_html=True)
-        if action.button("보고서 생성", key="make_" + tx, disabled=not report_ready(),
-                         on_click=choose_alert, args=(tx, ids, True)):
+    if selected and event and event["action"] == "report" and report_ready():
+        # 입력 위젯이 다시 그려질 때 같은 보고서를 두 번 생성하지 않는다.
+        if event["event"] != st.session_state.get("last_report_event"):
+            st.session_state["last_report_event"] = event["event"]
             generate = True
-    selected = st.session_state.get("selected_alert")
-    return next((a for a in alerts if a["transaction_id"] == selected), None), generate
+    return selected, generate
 
 
 def main():
@@ -238,45 +247,33 @@ def main():
         trend(start, end, daily, alerts)
 
     alert, generate = None, False
-    scope = (start, end, tuple(a["transaction_id"] for a in alerts))
-    if st.session_state.get("alert_scope") != scope:
-        st.session_state["alert_scope"] = scope
-        st.session_state["selected_alert"] = None
-        for a in alerts:
-            st.session_state["pick_" + a["transaction_id"]] = False
-
-    graph_col, list_col = st.columns([1, 1.55])
+    graph_col, list_col = st.columns([1, 2.45])
     with list_col, st.container(border=True, key="alert_panel"):
-        st.subheader("이상거래 탐지 내역")
+        st.markdown("#### 이상거래 탐지 내역")
         if alerts:
-            st.caption("체크한 거래의 관계망을 표시합니다. 위험도는 거래의 모델 점수입니다.")
-            if not report_ready():
-                st.caption("보고서 생성에는 서버의 OpenAI API 키가 필요합니다.")
-            alert, generate = alert_list(alerts)
+            st.caption("위험도순으로 정렬된 거래입니다. 계좌를 선택하면 왼쪽에 관계망이 표시됩니다.")
+            alert, generate = alert_list(alerts, start, end)
         else:
             st.info("경보 조회에 실패했습니다." if api_error else "선택 기간에 탐지된 거래가 없습니다.")
 
     graph = None
     with graph_col, st.container(border=True, key="graph_panel"):
-        st.subheader("이상거래 서브그래프")
+        st.markdown("#### 이상거래 Subgraph")
+        st.caption("연결 계좌 간 거래 네트워크를 시각화합니다.")
         if alert:
             try:
                 with st.spinner("관계망을 불러오는 중…"):
                     graph = load_graph(alert["transaction_id"])
                 data = graph["graph"]
                 show_network(data["nodes"], data["edges"], alerts)
-                st.caption("노드 색 · 빨강: 고위험(0.90 이상) · 주황: 그 외 경보 · 회색: 점수 미확인")
-                st.caption(f"계좌 {len(data['nodes'])}개 · 송금 {len(data['edges'])}건 · "
-                           f"누락 {len(graph['missing_transaction_ids'])}건")
-                with st.expander("주변 송금 상세"):
-                    rows = pd.DataFrame(data["edges"])
-                    # SQLite 금액은 문자열, API 금액은 숫자이므로 표시 형식을 통일한다.
-                    rows["amount"] = rows["amount"].astype(str)
-                    st.dataframe(rows.rename(columns={
-                        "id": "거래 ID", "source": "송금 계좌", "target": "수취 계좌",
-                        "amount": "금액", "currency": "통화", "timestamp": "시각 (UTC)",
-                        "is_target": "선택 거래", "importance": "중요도",
-                    }), hide_index=True, use_container_width=True)
+                stats = [(len(data["nodes"]), "연결 계좌 수"),
+                         (len(data["edges"]), "송금 거래 수"),
+                         (len(graph["missing_transaction_ids"]), "누락 거래 수")]
+                st.markdown('<div class="network-stats">' + "".join(
+                    f"<div><b>{n:,}</b><small>{label}</small></div>" for n, label in stats
+                ) + "</div>", unsafe_allow_html=True)
+                with st.expander("전체 그래프 보기"):
+                    show_network(data["nodes"], data["edges"], alerts, height=460)
             except (ValueError, RuntimeError) as exc:
                 st.warning(str(exc))
                 st.button("관계망 다시 조회", key="retry_graph")
