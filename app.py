@@ -210,7 +210,10 @@ def alert_list(alerts, start, end):
 
 
 def main():
-    st.title("이상거래 탐지 현황")
+    st.markdown(
+    '<h1 style="font-size: 27px;">이상거래 탐지 현황</h1>',
+    unsafe_allow_html=True
+    )
     try:
         first, last, total_accounts = load_overview()
         st.caption(f"거래 이상 패턴 탐지 결과를 확인하세요.")
