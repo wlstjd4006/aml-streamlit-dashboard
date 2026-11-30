@@ -31,6 +31,7 @@ st.markdown("""
 .kpi small,.kpi span {color:#526078}
 .kpi strong {display:block; font-size:1.9rem; line-height:1.45; color:#172236}
 .kpi span {font-size:.78rem}
+.st-key-trend_panel { margin-top: 16px; }
 </style>""", unsafe_allow_html=True)
 
 # 반복 조회는 잠시 캐시한다. API 오류는 0건으로 저장하지 않는다.
