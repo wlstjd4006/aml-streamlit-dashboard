@@ -90,7 +90,7 @@ def risk_style(score):
         return "정상", "#64748b", "#eef1f5"
     if score >= 0.90:
         return "고위험", "#cc374c", "#fff0f2"
-    return "경보", "#b8660c", "#fff4dd"
+    return "중위험", "#b8660c", "#fff4dd"
 
 
 def show_network(nodes, edges, alerts, height=245):
