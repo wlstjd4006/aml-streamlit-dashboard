@@ -205,7 +205,7 @@ def alert_list(alerts, start, end):
                                key="download_" + tx, disabled=not ready, on_click="ignore")
     amounts = " · ".join(f"{v:,} {k}" for k, v in sorted(totals.items()))
     types = {a["predicted_typology"] for a in ordered if a.get("predicted_typology")}
-    st.caption(f"탐지 합계 {len(ids)}건 · {amounts} · {len(types)}개 유형 · UTC")
+    st.caption(f"탐지 합계 {len(ids)}건")
     return next((a for a in ordered if a["transaction_id"] == st.session_state["graph_tx"]), None)
 
 
@@ -265,8 +265,7 @@ def main():
                 data = graph["graph"]
                 show_network(data["nodes"], data["edges"], alerts)
                 stats = [(len(data["nodes"]), "연결 계좌 수"),
-                         (len(data["edges"]), "송금 거래 수"),
-                         (len(graph["missing_transaction_ids"]), "누락 거래 수")]
+                         (len(data["edges"]), "송금 거래 수")]
                 st.markdown('<div class="network-stats">' + "".join(
                     f"<div><b>{n:,}</b><small>{label}</small></div>" for n, label in stats
                 ) + "</div>", unsafe_allow_html=True)
