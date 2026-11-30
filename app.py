@@ -18,8 +18,14 @@ st.markdown("""
 <style>
 .stApp {background:#f6f7fb; color:#192337}
 .block-container {max-width:1440px; padding-top:2.2rem}
-[data-testid="stVerticalBlockBorderWrapper"] {
-    background:#fff; border-color:#e2e6ee; border-radius:12px;
+/* 기능별 패널은 흰색, 패널 바깥은 기존의 연한 회색 */
+.st-key-trend_panel,
+.st-key-graph_panel,
+.st-key-alert_panel,
+.st-key-report_panel {
+    background-color: #ffffff;
+    border-color: #e2e6ee;
+    border-radius: 12px;
 }
 .kpi {background:#fff; border:1px solid #e2e6ee; border-radius:12px; padding:18px 20px}
 .kpi small,.kpi span {color:#526078}
