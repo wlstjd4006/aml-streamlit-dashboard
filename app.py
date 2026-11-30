@@ -1,5 +1,4 @@
 """이상거래 대시보드: 기간 요약 → 탐지 목록 → 관계망 → STR 초안."""
-from time import monotonic
 from collections import Counter
 from decimal import Decimal
 from functools import partial
@@ -44,25 +43,8 @@ st.markdown("""
 # 반복 조회는 잠시 캐시한다. API 오류는 0건으로 저장하지 않는다.
 load_overview = st.cache_data(ttl=3600)(overview)
 load_stats = st.cache_data(ttl=300)(period_stats)
-@st.cache_data(ttl=300, show_spinner=False)
-def load_alerts(start, end):
-    rows = get_alerts(start, end)
-    return monotonic(), rows
-
+load_alerts = st.cache_data(ttl=300, show_spinner=False)(get_alerts)
 load_graph = st.cache_data(ttl=120, show_spinner=False)(get_graph)
-
-
-def period_alerts(start, end):
-    """최근 5분 안에 조회한 기간의 하위 범위는 네트워크 없이 필터링한다."""
-    previous = st.session_state.get("recent_alert_range")
-    if previous:
-        left, right, fetched, rows = previous
-        if left <= start <= end <= right and monotonic() - fetched < 300:
-            lo, hi = start.isoformat(), end.isoformat()
-            return [row for row in rows if lo <= row["timestamp"][:10] <= hi]
-    fetched, rows = load_alerts(start, end)
-    st.session_state["recent_alert_range"] = (start, end, fetched, rows)
-    return rows
 
 
 def metric(column, title, value, note, color=None):
@@ -169,7 +151,7 @@ cy.on('tap','node',ev=>{document.getElementById('info').textContent='계좌 ID: 
 
 def download_html(alert):
     """버튼을 누른 행의 보고서만 생성해 UTF-8 파일로 반환한다."""
-    graph = get_graph(alert["transaction_id"], alert)
+    graph = get_graph(alert["transaction_id"])
     _, html = create_report_formats(alert, graph)
     return html.encode("utf-8")
 
@@ -250,7 +232,7 @@ def main():
     api_error = None
     try:
         with st.spinner("탐지 내역 조회 중…"):
-            alerts = sorted(period_alerts(start, end), key=lambda a: a["timestamp"], reverse=True)
+            alerts = sorted(load_alerts(start, end), key=lambda a: a["timestamp"], reverse=True)
     except (RuntimeError, ValueError) as exc:
         api_error = str(exc)
         st.error(api_error)
@@ -282,7 +264,7 @@ def main():
         if alert:
             try:
                 with st.spinner("관계망을 불러오는 중…"):
-                    graph = load_graph(alert["transaction_id"], alert)
+                    graph = load_graph(alert["transaction_id"])
                 data = graph["graph"]
                 show_network(data["nodes"], data["edges"], alerts)
                 stats = [(len(data["nodes"]), "연결 계좌 수"),
