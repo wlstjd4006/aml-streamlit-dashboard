@@ -96,8 +96,8 @@ def report_ready() -> bool:
     )
 
 
-def create_report(alert: dict, graph_response: dict) -> str:
-    """Mock API 거래 데이터로 C 조원의 보고서 생성 함수를 실행."""
+def create_report_formats(alert: dict, graph_response: dict) -> tuple[str, str]:
+    """같은 검증 결과에서 Markdown 편집본과 독립 HTML 문서를 함께 가져온다."""
 
     if not report_ready():
         raise RuntimeError(
@@ -129,7 +129,15 @@ def create_report(alert: dict, graph_response: dict) -> str:
     if not isinstance(report_md, str) or not report_md.strip():
         raise RuntimeError("보고서 내용이 비어 있습니다.")
 
-    return report_md
+    report_html = result.get("final_report_html")
+    if not isinstance(report_html, str) or not report_html.strip():
+        raise RuntimeError("HTML 보고서가 생성되지 않았습니다.")
+    return report_md, report_html
+
+
+def create_report(alert: dict, graph_response: dict) -> str:
+    """Markdown만 사용하는 기존 호출자용."""
+    return create_report_formats(alert, graph_response)[0]
 
 
 def to_pdf(markdown_text: str) -> bytes:

@@ -12,7 +12,7 @@ import streamlit.components.v1 as components
 
 from api import get_alerts, get_graph
 from ledger import database_path, overview, period_stats
-from reporting import create_report, report_ready, to_pdf
+from reporting import create_report_formats, report_ready, to_pdf
 
 
 st.set_page_config(page_title="이상거래 탐지 대시보드", layout="wide")
@@ -147,26 +147,34 @@ def report_panel(alert, graph, generate):
     """거래 ID별로 초안과 편집 상태를 분리한다."""
     tx = alert["transaction_id"]
     drafts = st.session_state.setdefault("str_drafts", {})
+    originals = st.session_state.setdefault("str_original_html", {})
     key = f"edit_{tx}"
     if not report_ready():
         st.caption("STR 초안 생성에는 서버의 OpenAI API 키가 필요합니다.")
     if generate and graph and report_ready():
         try:
             with st.spinner("거래 근거를 검증하고 초안을 작성하는 중…"):
-                draft = create_report(alert, graph)
+                draft, html = create_report_formats(alert, graph)
+            originals[tx] = html
             drafts[tx] = draft
             st.session_state[key] = draft
         except Exception as exc:
             st.error(f"보고서 생성 실패: {exc}")
+    if tx in originals:
+        html = originals[tx]
+        st.download_button("생성 원본 HTML 다운로드", html.encode("utf-8"),
+                           f"STR_{tx}.html", "text/html", key=f"html_{tx}")
+        with st.expander("생성 원본 HTML 미리보기", expanded=True):
+            components.html(html, height=680, scrolling=True)
     if tx in drafts:
         if key not in st.session_state:
             st.session_state[key] = drafts[tx]
         edited = st.text_area("STR 초안 검토 및 편집", key=key, height=320)
         drafts[tx] = edited
-        with st.expander("보고서 미리보기"):
+        with st.expander("편집본 미리보기"):
             st.markdown(edited)
         try:
-            st.download_button("PDF 다운로드", to_pdf(edited), f"STR_{tx}.pdf", "application/pdf")
+            st.download_button("편집본 PDF 다운로드", to_pdf(edited), f"STR_{tx}.pdf", "application/pdf")
         except Exception as exc:
             st.error(f"PDF 생성 실패: {exc}")
 
