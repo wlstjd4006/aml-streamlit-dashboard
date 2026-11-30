@@ -65,9 +65,16 @@ def trend(start, end, daily, alerts):
     st.altair_chart((line + dots).properties(height=220), use_container_width=True)
 
 
+def account_label(account_id: str) -> str:
+    """숫자 계좌 ID는 화면에서 앞 3자리·다음 3자리·나머지로 나누어 읽는다."""
+    if account_id.isascii() and account_id.isdigit() and len(account_id) > 6:
+        return f"{account_id[:3]}-{account_id[3:6]}-{account_id[6:]}"
+    return account_id
+
+
 def show_network(nodes: list, edges: list):
     """Graph API의 nodes/edges를 웹브라우저의 Cytoscape.js에 전달합니다."""
-    elements = ([{"data": {"id": str(n["id"])}} for n in nodes] + [
+    elements = ([{"data": {"id": str(n["id"]), "label": account_label(str(n["id"]))}} for n in nodes] + [
         {"data": {"id": str(e["id"]), "source": str(e["source"]),
                   "target": str(e["target"]), "amount": e.get("amount"),
                   "currency": e.get("currency", "")},
@@ -89,15 +96,15 @@ if(typeof cytoscape==='undefined'){
 const cy=cytoscape({container:document.getElementById('cy'),elements:items,
  layout:{name:'cose',animate:false,padding:32},
  style:[
-  {selector:'node',style:{'label':'data(id)','background-color':'#4363af','color':'white',
+  {selector:'node',style:{'label':'data(label)','background-color':'#4363af','color':'white',
     'text-valign':'center','text-halign':'center','width':38,'height':38}},
   {selector:'edge',style:{'width':2,'line-color':'#8191a9','target-arrow-color':'#8191a9',
     'target-arrow-shape':'triangle','curve-style':'bezier','opacity':0.85}},
   {selector:'edge.target',style:{'width':5,'line-color':'#ef4444','target-arrow-color':'#ef4444'}}]});
 cy.on('tap','edge',ev=>{const d=ev.target.data();
- document.getElementById('info').textContent=d.id+' · '+d.source+' → '+d.target+
+ document.getElementById('info').textContent=d.id+' · '+ev.target.source().data('label')+' → '+ev.target.target().data('label')+
  ' · '+Number(d.amount).toLocaleString('ko-KR')+' '+d.currency;});
-cy.on('tap','node',ev=>{document.getElementById('info').textContent='계좌: '+ev.target.id();});
+cy.on('tap','node',ev=>{document.getElementById('info').textContent='계좌 ID: '+ev.target.data('label');});
 }
 </script></body></html>""".replace("__DATA__", data)
     components.html(html, height=385, scrolling=False)
