@@ -87,7 +87,7 @@ def account_label(account_id: str) -> str:
 # 색은 계좌 자체의 신용도가 아니라, 그래프에 포함된 경보 거래의 점수를 뜻한다.
 def risk_style(score):
     if score is None:
-        return "점수 미확인", "#64748b", "#eef1f5"
+        return "정상", "#64748b", "#eef1f5"
     if score >= 0.90:
         return "고위험", "#cc374c", "#fff0f2"
     return "경보", "#b8660c", "#fff4dd"
