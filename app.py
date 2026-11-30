@@ -216,7 +216,10 @@ def main():
     )
     try:
         first, last, total_accounts = load_overview()
-        st.caption(f"거래 이상 패턴 탐지 결과를 확인하세요.")
+        st.markdown(
+        '<h1 style="font-size: 12px;">거래 이상 패턴 탐지 결과를 확인하세요.</h1>',
+        unsafe_allow_html=True
+        )
         dates = st.date_input("조회 기간 (UTC)", value=(max(first, last.replace(day=1)), last),
                               min_value=first, max_value=last, format="YYYY-MM-DD")
         if len(dates) != 2:
