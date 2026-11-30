@@ -125,7 +125,7 @@ body{position:relative;border-radius:9px;overflow:hidden;background:#101219}
 #cy{height:__HEIGHT__px;background-image:linear-gradient(#ffffff09 1px,transparent 1px),linear-gradient(90deg,#ffffff09 1px,transparent 1px);background-size:56px 56px}
 #legend,#info{position:absolute;background:#10131dec;color:#e8ecf4;font-size:10px;border-radius:5px;padding:5px 7px;pointer-events:none}
 #legend{top:8px;left:8px;line-height:1.7}#info{bottom:7px;left:7px;max-width:85%;overflow-wrap:anywhere}#info:empty{display:none}</style>
-</head><body><div id="cy"></div><div id="legend"><b style="color:#ee5265">●</b> 고위험 경보<br><b style="color:#e3942a">●</b> 경보<br><b style="color:#8996ab">●</b> 점수 미확인</div><div id="info"></div>
+</head><body><div id="cy"></div><div id="legend"><b style="color:#ee5265">●</b> 고위험 경보<br><b style="color:#e3942a">●</b> 경보<br><b style="color:#8996ab">●</b> 정상</div><div id="info"></div>
 <script>
 const items=__DATA__;
 if(typeof cytoscape==='undefined'){
