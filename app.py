@@ -1,7 +1,7 @@
 """이상거래 대시보드: 기간 요약 → 탐지 목록 → 관계망 → STR 초안."""
 from collections import Counter
 from decimal import Decimal
-from pathlib import Path
+from functools import partial
 from html import escape
 import json
 
@@ -143,45 +143,64 @@ cy.on('tap','node',ev=>{document.getElementById('info').textContent='계좌 ID: 
 
 
 
-# 얇은 표 안의 체크박스와 보고서 버튼이 같은 거래 ID를 Streamlit에 전달한다.
-render_table = components.declare_component(
-    "fraud_alert_table", path=str(Path(__file__).parent / "alert_table")
-)
+def download_html(alert):
+    """버튼을 누른 행의 보고서만 생성해 UTF-8 파일로 반환한다."""
+    graph = get_graph(alert["transaction_id"])
+    _, html = create_report_formats(alert, graph)
+    return html.encode("utf-8")
+
+
+def select_row(tx, ids):
+    selected = tx if st.session_state["pick_" + tx] else None
+    st.session_state["graph_tx"] = selected
+    for other in ids:
+        st.session_state["pick_" + other] = other == selected
 
 
 def alert_list(alerts, start, end):
     ordered = sorted(alerts, key=lambda a: a["fraud_score"], reverse=True)
-    by_id = {a["transaction_id"]: a for a in ordered}
+    ids = [a["transaction_id"] for a in ordered]
+    scope = (start, end, tuple(ids))
+    if st.session_state.get("table_scope") != scope:
+        st.session_state["table_scope"] = scope
+        st.session_state["graph_tx"] = ids[0]
+        for tx in ids:
+            st.session_state["pick_" + tx] = tx == ids[0]
+
+    widths = [0.45, 2.2, 1.3, 1.6, 1.4, 1, 1.3]
+    headers = ["", "탐지 계좌", "거래 일시", "거래 금액", "탐지 유형", "위험도 ↓", "조치"]
+    for col, title in zip(st.columns(widths, gap=None), headers):
+        if title:
+            col.caption(title)
+
     totals = Counter()
-    rows = []
+    ready = report_ready()
+    if not ready:
+        st.caption("보고서 다운로드에는 서버의 OpenAI API 키가 필요합니다.")
     for a in ordered:
-        risk, ink, _ = risk_style(a["fraud_score"])
+        tx = a["transaction_id"]
+        pick, who, when, money, kind, badge, action = st.columns(widths, gap=None, vertical_alignment="center")
+        pick.checkbox(f"{tx} 선택", key="pick_" + tx, label_visibility="collapsed",
+                      on_change=select_row, args=(tx, ids))
+        sender = escape(account_label(str(a["sender_account"])))
+        receiver = escape(account_label(str(a["receiver_account"])))
+        who.markdown(f"<b>{sender}</b><br><small>수취 {receiver}</small>", unsafe_allow_html=True)
         stamp = pd.Timestamp(a["timestamp"]).tz_convert("UTC")
+        when.text(stamp.strftime("%m.%d %H:%M"))
         amount = Decimal(str(a["amount"]))
         totals[a["currency"]] += amount
-        rows.append(dict(
-            id=a["transaction_id"], sender=account_label(str(a["sender_account"])),
-            receiver=account_label(str(a["receiver_account"])), score=a["fraud_score"],
-            date=stamp.strftime("%m.%d %H:%M"), fullDate=stamp.isoformat(),
-            amount=f"{amount:,} {a['currency']}", typology=a.get("predicted_typology") or "미제공",
-            risk=risk, ink=ink,
-        ))
-    # 통화가 다르면 금액을 합산하지 않는다.
-    summary = " · ".join(f"{v:,} {k}" for k, v in sorted(totals.items()))
-    initial = rows[0]["id"]
-    event = render_table(rows=rows, initial=initial, ready=report_ready(),
-                         total=summary if len(totals) == 1 else f"{len(totals)}개 통화",
-                         totalDetail=summary, types=len({r["typology"] for r in rows} - {"미제공"}),
-                         response=st.session_state.get("report_response"),
-                         key=f"alerts_{start}_{end}", default=None)
-    selected = by_id.get(event["id"] if event else initial)
-    request = None
-    if selected and event and event["action"] == "report" and report_ready():
-        # 입력 위젯이 다시 그려질 때 같은 보고서를 두 번 생성하지 않는다.
-        if event["event"] != st.session_state.get("last_report_event"):
-            st.session_state["last_report_event"] = event["event"]
-            request = event["event"]
-    return selected, request
+        money.text(f"{amount:,} {a['currency']}")
+        kind.text(a.get("predicted_typology") or "미제공")
+        risk, ink, _ = risk_style(a["fraud_score"])
+        badge.markdown(f'<span style="background:{ink};color:white;padding:3px 6px;border-radius:4px">'
+                       f'{risk}</span>', unsafe_allow_html=True)
+        action.download_button("보고서", data=partial(download_html, a),
+                               file_name=f"STR_{tx}.html", mime="text/html",
+                               key="download_" + tx, disabled=not ready, on_click="ignore")
+    amounts = " · ".join(f"{v:,} {k}" for k, v in sorted(totals.items()))
+    types = {a["predicted_typology"] for a in ordered if a.get("predicted_typology")}
+    st.caption(f"탐지 합계 {len(ids)}건 · {amounts} · {len(types)}개 유형 · UTC")
+    return next((a for a in ordered if a["transaction_id"] == st.session_state["graph_tx"]), None)
 
 
 def main():
@@ -219,13 +238,13 @@ def main():
         st.caption("파란 선은 일별 거래 수, 붉은 점은 경보 발생일입니다.")
         trend(start, end, daily, alerts)
 
-    alert, request = None, None
+    alert = None
     graph_col, list_col = st.columns([1, 2.45])
     with list_col, st.container(border=True, key="alert_panel"):
         st.markdown("#### 이상거래 탐지 내역")
         if alerts:
             st.caption("위험도순으로 정렬된 거래입니다. 계좌를 선택하면 왼쪽에 관계망이 표시됩니다.")
-            alert, request = alert_list(alerts, start, end)
+            alert = alert_list(alerts, start, end)
         else:
             st.info("경보 조회에 실패했습니다." if api_error else "선택 기간에 탐지된 거래가 없습니다.")
 
@@ -250,19 +269,6 @@ def main():
                 st.button("관계망 다시 조회", key="retry_graph")
         else:
             st.caption("탐지 내역에서 거래를 체크하면 계좌 관계망이 표시됩니다.")
-
-    # 표가 보낸 클릭 ID에 결과를 묶어, 재실행 때 같은 파일이 두 번 내려가지 않게 한다.
-    if alert and request:
-        response = {"event": request, "id": alert["transaction_id"]}
-        try:
-            if graph is None:
-                raise RuntimeError("관계망을 불러온 후 다시 시도해 주세요.")
-            with st.spinner("HTML 보고서를 준비하고 있습니다…"):
-                _, response["html"] = create_report_formats(alert, graph)
-        except Exception as exc:
-            response["error"] = f"보고서 생성 실패: {exc}"
-        st.session_state["report_response"] = response
-        st.rerun()
 
 
 main()
