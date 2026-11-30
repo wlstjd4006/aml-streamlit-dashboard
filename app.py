@@ -32,6 +32,10 @@ st.markdown("""
 .kpi strong {display:block; font-size:1.9rem; line-height:1.45; color:#172236}
 .kpi span {font-size:.78rem}
 .st-key-trend_panel { margin-top: 16px; }
+.alert-entry {padding:6px 10px 8px;border-left:3px solid;line-height:1.55;overflow-wrap:anywhere}
+.alert-entry strong {font-size:.91rem}
+.alert-entry span {display:inline-block;border-radius:1rem;padding:1px 8px;font-size:.8rem}
+.alert-entry small {display:block;color:#526078}
 </style>""", unsafe_allow_html=True)
 
 # 반복 조회는 잠시 캐시한다. API 오류는 0건으로 저장하지 않는다.
@@ -72,9 +76,32 @@ def account_label(account_id: str) -> str:
     return account_id
 
 
-def show_network(nodes: list, edges: list):
+# 색은 계좌 자체의 신용도가 아니라, 그래프에 포함된 경보 거래의 점수를 뜻한다.
+def risk_style(score):
+    if score is None:
+        return "점수 미확인", "#64748b", "#eef1f5"
+    if score >= 0.90:
+        return "고위험", "#bd364b", "#fff0f2"
+    return "경보", "#965600", "#fff4dd"
+
+
+def show_network(nodes, edges, alerts):
     """Graph API의 nodes/edges를 웹브라우저의 Cytoscape.js에 전달합니다."""
-    elements = ([{"data": {"id": str(n["id"]), "label": account_label(str(n["id"]))}} for n in nodes] + [
+    scores = {a["transaction_id"]: a["fraud_score"] for a in alerts}
+    account_scores = {}
+    for edge in edges:
+        score = scores.get(edge["id"])
+        if score is not None:
+            for account in (edge["source"], edge["target"]):
+                account_scores[account] = max(score, account_scores.get(account, 0))
+
+    graph_nodes = []
+    for node in nodes:
+        account = str(node["id"])
+        risk, color, _ = risk_style(account_scores.get(account))
+        graph_nodes.append({"data": {"id": account, "label": account_label(account),
+                                     "risk": risk, "color": color}})
+    elements = (graph_nodes + [
         {"data": {"id": str(e["id"]), "source": str(e["source"]),
                   "target": str(e["target"]), "amount": e.get("amount"),
                   "currency": e.get("currency", "")},
@@ -96,7 +123,7 @@ if(typeof cytoscape==='undefined'){
 const cy=cytoscape({container:document.getElementById('cy'),elements:items,
  layout:{name:'cose',animate:false,padding:32},
  style:[
-  {selector:'node',style:{'label':'data(label)','background-color':'#4363af','color':'white',
+  {selector:'node',style:{'label':'','background-color':'data(color)','color':'white',
     'text-valign':'center','text-halign':'center','width':38,'height':38}},
   {selector:'edge',style:{'width':2,'line-color':'#8191a9','target-arrow-color':'#8191a9',
     'target-arrow-shape':'triangle','curve-style':'bezier','opacity':0.85}},
@@ -104,21 +131,21 @@ const cy=cytoscape({container:document.getElementById('cy'),elements:items,
 cy.on('tap','edge',ev=>{const d=ev.target.data();
  document.getElementById('info').textContent=d.id+' · '+ev.target.source().data('label')+' → '+ev.target.target().data('label')+
  ' · '+Number(d.amount).toLocaleString('ko-KR')+' '+d.currency;});
-cy.on('tap','node',ev=>{document.getElementById('info').textContent='계좌 ID: '+ev.target.data('label');});
+cy.on('tap','node',ev=>{document.getElementById('info').textContent='계좌 ID: '+ev.target.data('label')+' · '+ev.target.data('risk');});
 }
 </script></body></html>""".replace("__DATA__", data)
     components.html(html, height=385, scrolling=False)
 
 
 
-def report_panel(alert, graph):
+def report_panel(alert, graph, generate):
     """거래 ID별로 초안과 편집 상태를 분리한다."""
     tx = alert["transaction_id"]
     drafts = st.session_state.setdefault("str_drafts", {})
     key = f"edit_{tx}"
     if not report_ready():
         st.caption("STR 초안 생성에는 서버의 OpenAI API 키가 필요합니다.")
-    if st.button("선택 거래 보고서 생성", type="primary", disabled=not (graph and report_ready())):
+    if generate and graph and report_ready():
         try:
             with st.spinner("거래 근거를 검증하고 초안을 작성하는 중…"):
                 draft = create_report(alert, graph)
@@ -137,6 +164,42 @@ def report_panel(alert, graph):
             st.download_button("PDF 다운로드", to_pdf(edited), f"STR_{tx}.pdf", "application/pdf")
         except Exception as exc:
             st.error(f"PDF 생성 실패: {exc}")
+
+
+def choose_alert(tx, ids, from_button=False):
+    """한 번에 한 거래만 선택한다. 보고서 버튼도 같은 행의 체크를 활성화한다."""
+    selected = tx if from_button or st.session_state.get("pick_" + tx) else None
+    for item in ids:
+        st.session_state["pick_" + item] = item == selected
+    st.session_state["selected_alert"] = selected
+
+
+def alert_list(alerts):
+    ids = [a["transaction_id"] for a in alerts]
+    generate = False
+    for item in alerts:
+        tx = item["transaction_id"]
+        risk, ink, fill = risk_style(item["fraud_score"])
+        sender = escape(account_label(str(item["sender_account"])))
+        receiver = escape(account_label(str(item["receiver_account"])))
+        stamp = pd.Timestamp(item["timestamp"]).tz_convert("UTC").strftime("%Y-%m-%d %H:%M:%S")
+        typology = escape(str(item.get("predicted_typology") or "미제공"))
+        amount = escape(f'{item["amount"]:,} {item["currency"]}')
+        choice, detail, action = st.columns([1, 7, 2.5])
+        choice.checkbox(f"{tx} 선택", key="pick_" + tx, label_visibility="collapsed",
+                        on_change=choose_alert, args=(tx, ids))
+        detail.markdown(f"""
+<div class="alert-entry" style="border-color:{ink}">
+  <strong>송금 {sender} → 수취 {receiver}</strong>
+  <span style="color:{ink};background:{fill}">{risk} · {item['fraud_score']:.3f}</span>
+  <small>거래 일시 (UTC) · {stamp}</small>
+  <small>거래 금액 · {amount}　 유형 후보 · {typology}</small>
+</div>""", unsafe_allow_html=True)
+        if action.button("보고서 생성", key="make_" + tx, disabled=not report_ready(),
+                         on_click=choose_alert, args=(tx, ids, True)):
+            generate = True
+    selected = st.session_state.get("selected_alert")
+    return next((a for a in alerts if a["transaction_id"] == selected), None), generate
 
 
 def main():
@@ -174,31 +237,35 @@ def main():
         st.caption("파란 선은 일별 거래 수, 붉은 점은 경보 발생일입니다.")
         trend(start, end, daily, alerts)
 
-    graph_col, list_col = st.columns([1, 1.45])
+    alert, generate = None, False
+    scope = (start, end, tuple(a["transaction_id"] for a in alerts))
+    if st.session_state.get("alert_scope") != scope:
+        st.session_state["alert_scope"] = scope
+        st.session_state["selected_alert"] = None
+        for a in alerts:
+            st.session_state["pick_" + a["transaction_id"]] = False
+
+    graph_col, list_col = st.columns([1, 1.55])
     with list_col, st.container(border=True, key="alert_panel"):
         st.subheader("이상거래 탐지 내역")
         if alerts:
-            st.caption("행을 선택하면 관계망과 보고서 대상이 바뀝니다. 기본값은 최신 거래입니다.")
-            table = pd.DataFrame([{"거래 ID": a["transaction_id"], "거래 시각 (UTC)": a["timestamp"],
-                                   "위험 점수": a["fraud_score"]} for a in alerts])
-            event = st.dataframe(table, hide_index=True, use_container_width=True,
-                                 on_select="rerun", selection_mode="single-row",
-                                 key=f"alerts_{start}_{end}")
-            selected = event.selection.rows
-            alert = alerts[selected[0] if selected and selected[0] < len(alerts) else 0]
-            st.write("선택 거래", alert["transaction_id"])
+            st.caption("체크한 거래의 관계망을 표시합니다. 위험도는 거래의 모델 점수입니다.")
+            if not report_ready():
+                st.caption("보고서 생성에는 서버의 OpenAI API 키가 필요합니다.")
+            alert, generate = alert_list(alerts)
         else:
             st.info("경보 조회에 실패했습니다." if api_error else "선택 기간에 탐지된 거래가 없습니다.")
 
     graph = None
     with graph_col, st.container(border=True, key="graph_panel"):
         st.subheader("이상거래 서브그래프")
-        if alerts:
+        if alert:
             try:
                 with st.spinner("관계망을 불러오는 중…"):
                     graph = load_graph(alert["transaction_id"])
                 data = graph["graph"]
-                show_network(data["nodes"], data["edges"])
+                show_network(data["nodes"], data["edges"], alerts)
+                st.caption("노드 색 · 빨강: 고위험(0.90 이상) · 주황: 그 외 경보 · 회색: 점수 미확인")
                 st.caption(f"계좌 {len(data['nodes'])}개 · 송금 {len(data['edges'])}건 · "
                            f"누락 {len(graph['missing_transaction_ids'])}건")
                 with st.expander("주변 송금 상세"):
@@ -214,11 +281,11 @@ def main():
                 st.warning(str(exc))
                 st.button("관계망 다시 조회", key="retry_graph")
         else:
-            st.caption("조회된 경보가 있으면 계좌 관계망을 표시합니다.")
+            st.caption("탐지 내역에서 거래를 체크하면 계좌 관계망이 표시됩니다.")
 
-    if alerts:
+    if alert and (generate or alert["transaction_id"] in st.session_state.get("str_drafts", {})):
         with list_col, st.container(border=True, key="report_panel"):
-            report_panel(alert, graph)
+            report_panel(alert, graph, generate)
 
 
 main()
