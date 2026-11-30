@@ -47,10 +47,16 @@ load_alerts = st.cache_data(ttl=300, show_spinner=False)(get_alerts)
 load_graph = st.cache_data(ttl=120, show_spinner=False)(get_graph)
 
 
-def metric(column, title, value, note):
+def metric(column, title, value, note, color=None):
     number = "—" if value is None else f"{value:,}"
-    column.markdown(f'<div class="kpi"><small>{title}</small><strong>{number}</strong>'
-                    f'<span>{escape(note)}</span></div>', unsafe_allow_html=True)
+    style = f' style="color: {color};"' if color else ""
+
+    column.markdown(
+        f'<div class="kpi"><small>{title}</small>'
+        f'<strong{style}>{number}</strong>'
+        f'<span>{escape(note)}</span></div>',
+        unsafe_allow_html=True
+    )
 
 
 def trend(start, end, daily, alerts):
@@ -65,7 +71,7 @@ def trend(start, end, daily, alerts):
     if alerts:
         tip.append("탐지:Q")
     base = alt.Chart(df).encode(x=alt.X("날짜:T", title=None, axis=alt.Axis(format="%m/%d")),
-                                y=alt.Y("거래:Q", title="거래 건수"), tooltip=tip)
+                                y=alt.Y("거래:Q", title=None), tooltip=tip) #거래 건수
     line = base.mark_line(color="#456bee", point=len(days) == 1)
     dots = base.transform_filter(alt.datum["탐지"] > 0).mark_circle(size=68, color="#de495c")
     st.altair_chart((line + dots).properties(height=220), use_container_width=True)
@@ -207,7 +213,7 @@ def main():
     st.title("이상거래 탐지 현황")
     try:
         first, last, total_accounts = load_overview()
-        st.caption(f"거래·계좌: {database_path().name}에 포함된 거래 기준 · 이상 탐지: Results API 기준")
+        st.caption(f"거래 이상 패턴 탐지 결과를 확인하세요.")
         dates = st.date_input("조회 기간 (UTC)", value=(max(first, last.replace(day=1)), last),
                               min_value=first, max_value=last, format="YYYY-MM-DD")
         if len(dates) != 2:
@@ -232,7 +238,7 @@ def main():
     metric(cols[0], "총 계좌 수", total_accounts, "연결된 DB 전체 · 고유 계좌")
     metric(cols[1], "활성 계좌 수", active, "선택 기간 · 송금 또는 수취")
     metric(cols[2], "거래 수", sum(daily.values()), "선택 기간 · 원장 거래")
-    metric(cols[3], ":red[이상 탐지 건수]", None if api_error else len(alerts), "선택 기간 · Results 경보")
+    metric(cols[3], "이상 탐지 건수", None if api_error else len(alerts), "선택 기간 · Results 경보", color="red")
     with st.container(border=True, key="trend_panel"):
         st.subheader("거래 수 추이")
         st.caption("파란 선은 일별 거래 수, 붉은 점은 경보 발생일입니다.")
