@@ -232,7 +232,7 @@ def main():
     metric(cols[0], "총 계좌 수", total_accounts, "연결된 DB 전체 · 고유 계좌")
     metric(cols[1], "활성 계좌 수", active, "선택 기간 · 송금 또는 수취")
     metric(cols[2], "거래 수", sum(daily.values()), "선택 기간 · 원장 거래")
-    metric(cols[3], "이상 탐지 건수", None if api_error else len(alerts), "선택 기간 · Results 경보")
+    metric(cols[3], ":red[이상 탐지 건수]", None if api_error else len(alerts), "선택 기간 · Results 경보")
     with st.container(border=True, key="trend_panel"):
         st.subheader("거래 수 추이")
         st.caption("파란 선은 일별 거래 수, 붉은 점은 경보 발생일입니다.")
