@@ -2,6 +2,7 @@
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time as dt_time, timedelta, timezone
 from urllib.parse import quote
 
@@ -62,20 +63,30 @@ def get_alerts(start_day: date, end_day: date) -> list[dict]:
         "page_size": 100,
         # min_score 생략: 응답의 is_alert 플래그 기준으로 정확히 구분
     }
-    all_items = []
-    for page in range(1, 101):
+    def read_page(page):
         data = _request("GET", RESULTS_URL, "/api/alerts", params={**params, "page": page})
-        batch = data.get("alerts")
-        if not isinstance(batch, list):
+        if not isinstance(data.get("alerts"), list):
             raise RuntimeError("Results API의 alerts가 배열이 아닙니다.")
-        all_items.extend(batch)
-        total = data.get("total")
-        if not batch or (isinstance(total, int) and len(all_items) >= total):
-            break
-    else:
-        raise RuntimeError("거래 목록이 10,000건을 초과합니다. 조회 기간을 줄여 주세요.")
+        return data
 
-    return [item for item in all_items if isinstance(item, dict) and item.get("is_alert") is True]
+    first = read_page(1)
+    items = list(first["alerts"])
+    total = first.get("total")
+    if not isinstance(total, int) or total < 0:
+        raise RuntimeError("Results API에서 전체 후보 수를 확인할 수 없습니다.")
+    pages = (total + params["page_size"] - 1) // params["page_size"]
+    if pages > 100:
+        raise RuntimeError("거래 목록이 10,000건을 초과합니다. 조회 기간을 줄여 주세요.")
+    if pages > 1:
+        # 첫 페이지로 필요한 요청 수를 확인한 뒤 최대 4개씩 병렬 조회한다.
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            for data in pool.map(read_page, range(2, pages + 1)):
+                if data.get("total") != total:
+                    raise RuntimeError("조회 중 거래 목록이 변경됐습니다. 다시 조회해 주세요.")
+                items.extend(data["alerts"])
+    if len(items) != total or len({x["transaction_id"] for x in items}) != total:
+        raise RuntimeError("거래 목록이 완전하지 않습니다. 다시 조회해 주세요.")
+    return [item for item in items if item.get("is_alert") is True]
 
 
 def get_transaction(transaction_id: str) -> dict | None:
@@ -122,9 +133,12 @@ def _wait_for_explanation(transaction_id: str, model_version: str) -> dict:
     return result
 
 
-def get_graph(transaction_id: str) -> dict:
+def get_graph(transaction_id: str, target: dict | None = None) -> dict:
     """설명 스냅샷의 거래 ID에 원장의 송금 상세를 연결한다."""
-    target = get_transaction(transaction_id)
+    if target is None:
+        target = get_transaction(transaction_id)
+    elif target.get("transaction_id") != transaction_id:
+        raise ValueError("선택 거래 ID가 일치하지 않습니다.")
     if target is None:
         raise RuntimeError("Results API에서 선택 거래의 상세 정보를 조회할 수 없습니다.")
     if target.get("is_alert") is not True:
@@ -158,4 +172,3 @@ def get_graph(transaction_id: str) -> dict:
         raise RuntimeError("관계도를 그릴 거래 상세 정보를 확보하지 못했습니다.")
     graph["explanation"] = explanation
     return graph
-
