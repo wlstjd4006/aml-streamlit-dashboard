@@ -211,7 +211,7 @@ def alert_list(alerts, start, end):
 
 def main():
     st.markdown(
-    '<h1 style="font-size: 33px;">이상거래 탐지 현황</h1>',
+    '<h1 style="font-size: 30px;">이상거래 탐지 현황</h1>',
     unsafe_allow_html=True
     )
     try:
