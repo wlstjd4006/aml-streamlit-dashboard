@@ -217,7 +217,7 @@ def main():
     try:
         first, last, total_accounts = load_overview()
         st.caption("거래 이상 패턴 탐지 결과를 확인하세요..")
-        dates = st.date_input("조회 기간 (UTC)", value=(max(first, last.replace(day=1)), last),
+        dates = st.date_input("조회 기간", value=(max(first, last.replace(day=1)), last),
                               min_value=first, max_value=last, format="YYYY-MM-DD")
         if len(dates) != 2:
             st.info("종료일을 선택해 주세요.")
