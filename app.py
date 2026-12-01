@@ -16,6 +16,13 @@ from reporting import create_report_formats, report_ready
 
 
 ALERTS_PER_PAGE = 5
+# 거래선의 범례 문구, 색, 굵기(px). 계좌 노드의 위험도 색과 별도로 적용한다.
+EDGE_STYLES = {
+    "peak": ("최고 중요도", "#ff4757", 5),
+    "high": ("0.5 이상", "#fb923c", 3),
+    "low": ("0 초과 ~ 0.5 미만", "#facc15", 2),
+    "neutral": ("0 또는 미제공", "#667085", 1),
+}
 
 st.set_page_config(page_title="이상거래 탐지 대시보드", layout="wide")
 st.markdown("""
@@ -41,6 +48,9 @@ st.markdown("""
 .network-stats b,.network-stats small{display:block}.network-stats small{color:#66748a;font-size:11px}
 .st-key-alert_panel,.st-key-graph_panel{padding:14px!important}
 .transaction-id {font-family:ui-monospace,monospace;font-size:.8rem;overflow-wrap:anywhere;user-select:all}
+.edge-legend {display:flex;flex-wrap:wrap;align-items:center;gap:3px 10px;font-size:12px;color:#475569}
+.edge-legend span {display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.edge-legend i {width:15px}
 </style>""", unsafe_allow_html=True)
 
 # 반복 조회는 잠시 캐시한다. API 오류는 0건으로 저장하지 않는다.
@@ -96,6 +106,16 @@ def risk_style(score):
     return "중위험", "#b8660c", "#fff4dd"
 
 
+def edge_band(importance, peak):
+    if importance is None or importance <= 0:
+        return "neutral"
+    if importance == peak:
+        return "peak"
+    if importance >= 0.5:
+        return "high"
+    return "low"
+
+
 def show_network(nodes, edges, alerts, height=245):
     """Graph API의 nodes/edges를 웹브라우저의 Cytoscape.js에 전달합니다."""
     scores = {a["transaction_id"]: a["fraud_score"] for a in alerts}
@@ -106,19 +126,23 @@ def show_network(nodes, edges, alerts, height=245):
             for account in (edge["source"], edge["target"]):
                 account_scores[account] = max(score, account_scores.get(account, 0))
 
-    graph_nodes = []
+    elements = []
     for node in nodes:
         account = str(node["id"])
         risk, color, _ = risk_style(account_scores.get(account))
-        graph_nodes.append({"data": {"id": account, "label": account_label(account),
-                                     "risk": risk, "color": color}})
-    elements = (graph_nodes + [
-        {"data": {"id": str(e["id"]), "source": str(e["source"]),
-                  "target": str(e["target"]), "amount": e.get("amount"),
-                  "currency": e.get("currency", "")},
-         "classes": "target" if e.get("is_target") else ""}
-        for e in edges
-    ])
+        elements.append({"data": {"id": account, "label": account_label(account),
+                                  "risk": risk, "color": color}})
+    peak = max((e["importance"] for e in edges if e.get("importance") is not None), default=0)
+    for edge in edges:
+        importance = edge.get("importance")
+        _, color, width = EDGE_STYLES[edge_band(importance, peak)]
+        elements.append({
+            "data": {"id": str(edge["id"]), "source": str(edge["source"]),
+                     "target": str(edge["target"]), "amount": edge.get("amount"),
+                     "currency": edge.get("currency", ""), "importance": importance,
+                     "lineColor": color, "lineWidth": width},
+            "classes": "target" if edge.get("is_target") else "",
+        })
     # JSON을 HTML의 <script>에 넣을 때 태그 종료 구문은 반드시 이스케이프합니다.
     data = json.dumps(elements, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     html = """<!doctype html><html><head><meta charset="utf-8">
@@ -139,16 +163,25 @@ const cy=cytoscape({container:document.getElementById('cy'),elements:items,
  style:[
   {selector:'node',style:{'label':'','background-color':'data(color)','color':'white',
     'text-valign':'center','text-halign':'center','width':20,'height':20,'border-width':1,'border-color':'#abb5c7'}},
-  {selector:'edge',style:{'width':1.4,'line-color':'#586980','target-arrow-color':'#8191a9',
-    'target-arrow-shape':'triangle','curve-style':'bezier','opacity':0.85}},
-  {selector:'edge.target',style:{'width':3,'line-style':'dashed','line-color':'#ef4444','target-arrow-color':'#ef4444'}}]});
+  {selector:'edge',style:{'width':'data(lineWidth)','line-color':'data(lineColor)',
+    'target-arrow-color':'data(lineColor)','target-arrow-shape':'triangle',
+    'curve-style':'bezier','z-index':'data(lineWidth)'}},
+  {selector:'edge.target',style:{'line-style':'dashed'}}]});
 cy.on('tap','edge',ev=>{const d=ev.target.data();
  document.getElementById('info').textContent=d.id+' · '+ev.target.source().data('label')+' → '+ev.target.target().data('label')+
- ' · '+Number(d.amount).toLocaleString('ko-KR')+' '+d.currency;});
+ ' · '+Number(d.amount).toLocaleString('ko-KR')+' '+d.currency+
+ ' · XAI 중요도 '+(d.importance == null ? '미제공' : d.importance);});
 cy.on('tap','node',ev=>{document.getElementById('info').textContent='계좌 ID: '+ev.target.data('label')+' · '+ev.target.data('risk');});
 }
 </script></body></html>""".replace("__DATA__", data)
     components.html(html.replace("__HEIGHT__", str(height)), height=height + 2, scrolling=False)
+    swatches = "".join(
+        f'<span><i style="border-top:{width}px solid {color}"></i>{label}</span>'
+        for label, color, width in EDGE_STYLES.values()
+    )
+    st.markdown('<div class="edge-legend"><b>거래선 · XAI 중요도</b>' + swatches +
+                '<span><i style="border-top:2px dashed #667085"></i>선택한 경보 거래</span></div>',
+                unsafe_allow_html=True)
 
 
 
