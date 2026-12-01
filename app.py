@@ -169,9 +169,9 @@ def alert_list(alerts, start, end):
     scope = (start, end, tuple(ids))
     if st.session_state.get("table_scope") != scope:
         st.session_state["table_scope"] = scope
-        st.session_state["graph_tx"] = ids[0]
+        st.session_state["graph_tx"] = None
         for tx in ids:
-            st.session_state["pick_" + tx] = tx == ids[0]
+            st.session_state["pick_" + tx] = False
 
     widths = [0.45, 2.2, 1.3, 1.6, 1.4, 1, 1.3]
     headers = ["", "탐지 계좌", "거래 일시", "거래 금액", "탐지 유형", "위험도 ↓", "조치"]
@@ -228,19 +228,20 @@ def main():
         st.error(str(exc))
         return
 
+    cols = st.columns(4)
+    metric(cols[0], "총 계좌 수", total_accounts, "연결된 DB 전체 · 고유 계좌")
+    metric(cols[1], "활성 계좌 수", active, "선택 기간 · 송금 또는 수취")
+    metric(cols[2], "거래 수", sum(daily.values()), "선택 기간 · 원장 거래")
+
     alerts = []
     api_error = None
     try:
-        with st.spinner("탐지 내역 조회 중…"):
+        with cols[3], st.spinner("탐지 내역 조회 중…"):
             alerts = sorted(load_alerts(start, end), key=lambda a: a["timestamp"], reverse=True)
     except (RuntimeError, ValueError) as exc:
         api_error = str(exc)
         st.error(api_error)
 
-    cols = st.columns(4)
-    metric(cols[0], "총 계좌 수", total_accounts, "연결된 DB 전체 · 고유 계좌")
-    metric(cols[1], "활성 계좌 수", active, "선택 기간 · 송금 또는 수취")
-    metric(cols[2], "거래 수", sum(daily.values()), "선택 기간 · 원장 거래")
     metric(cols[3], "이상 탐지 건수", None if api_error else len(alerts), "선택 기간", color="red")
     with st.container(border=True, key="trend_panel"):
         st.subheader("거래 수 추이")
@@ -255,6 +256,8 @@ def main():
             st.caption("탐지된 이상거래를 위험도별로 확인하세요")
             alert = alert_list(alerts, start, end)
         else:
+            st.session_state.pop("table_scope", None)
+            st.session_state.pop("graph_tx", None)
             st.info("경보 조회에 실패했습니다." if api_error else "선택 기간에 탐지된 거래가 없습니다.")
 
     graph = None

@@ -2,6 +2,7 @@
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time as dt_time, timedelta, timezone
 from urllib.parse import quote
 
@@ -16,6 +17,10 @@ RESULTS_URL = os.getenv(
 EXPLANATION_URL = os.getenv(
     "FRAUDGT_EXPLANATION_URL", "https://fraudgt-explanation-api.onrender.com"
 ).rstrip("/")
+
+PAGE_SIZE = 100
+MAX_PAGES = 100
+PAGE_WORKERS = 4
 
 # 동일한 모델을 사용하는 두 API의 버전 이름 매핑
 MODEL_VERSION_MAP = {
@@ -52,30 +57,64 @@ def _utc_midnight(day: date) -> str:
 
 
 def get_alerts(start_day: date, end_day: date) -> list[dict]:
-    """모든 후보를 페이지별로 조회하고 모델이 판정한 경보만 반환한다."""
+    """날짜 범위의 페이지를 읽고, 모델이 경보로 판정한 거래만 반환한다."""
     if start_day > end_day:
         raise ValueError("시작일은 종료일보다 늦을 수 없습니다.")
 
     params = {
         "start": _utc_midnight(start_day),
         "end": _utc_midnight(end_day + timedelta(days=1)),
-        "page_size": 100,
-        # min_score 생략: 응답의 is_alert 플래그 기준으로 정확히 구분
+        "page_size": PAGE_SIZE,
+        # 현재 서버는 이 옵션을 무시한다. 서버가 필터를 지원해도 같은 코드를 쓸 수 있다.
+        "is_alert": "true",
     }
-    all_items = []
-    for page in range(1, 101):
+
+    def fetch_page(page):
         data = _request("GET", RESULTS_URL, "/api/alerts", params={**params, "page": page})
         batch = data.get("alerts")
         if not isinstance(batch, list):
             raise RuntimeError("Results API의 alerts가 배열이 아닙니다.")
-        all_items.extend(batch)
-        total = data.get("total")
-        if not batch or (isinstance(total, int) and len(all_items) >= total):
-            break
-    else:
-        raise RuntimeError("거래 목록이 10,000건을 초과합니다. 조회 기간을 줄여 주세요.")
+        return batch, data.get("total")
 
-    return [item for item in all_items if isinstance(item, dict) and item.get("is_alert") is True]
+    def flagged(batch):
+        return [item for item in batch if isinstance(item, dict) and item.get("is_alert") is True]
+
+    first, total = fetch_page(1)
+    alerts = flagged(first)
+    limit_error = "조회 가능한 최대 페이지 수를 초과했습니다. 조회 기간을 줄여 주세요."
+    if isinstance(total, int) and total >= 0:
+        if total > MAX_PAGES * PAGE_SIZE:
+            raise RuntimeError(limit_error)
+        if len(first) == min(total, PAGE_SIZE):
+            page_count = (total + PAGE_SIZE - 1) // PAGE_SIZE
+            if page_count <= 1:
+                return alerts
+            with ThreadPoolExecutor(max_workers=PAGE_WORKERS) as pool:
+                for start in range(2, page_count + 1, PAGE_WORKERS):
+                    pages = range(start, min(start + PAGE_WORKERS, page_count + 1))
+                    for page, (batch, current_total) in zip(pages, pool.map(fetch_page, pages)):
+                        expected = min(PAGE_SIZE, total - (page - 1) * PAGE_SIZE)
+                        if len(batch) != expected or current_total != total:
+                            raise RuntimeError("조회 중 목록 건수 또는 페이지 크기가 변경됐습니다. 다시 조회해 주세요.")
+                        alerts.extend(flagged(batch))
+            return alerts
+
+    # 전체 건수나 실제 페이지 크기를 확정할 수 없는 서버는 순서대로 읽는다.
+    if not first:
+        if isinstance(total, int) and total > 0:
+            raise RuntimeError("Results API가 전체 건수와 일치하는 페이지를 반환하지 않았습니다.")
+        return alerts
+    received = len(first)
+    for page in range(2, MAX_PAGES + 1):
+        batch, total = fetch_page(page)
+        alerts.extend(flagged(batch))
+        received += len(batch)
+        if not batch and isinstance(total, int) and received < total:
+            raise RuntimeError("Results API가 전체 건수와 일치하는 페이지를 반환하지 않았습니다.")
+        if not batch or (isinstance(total, int) and received >= total):
+            return alerts
+
+    raise RuntimeError(limit_error)
 
 
 def get_transaction(transaction_id: str) -> dict | None:
