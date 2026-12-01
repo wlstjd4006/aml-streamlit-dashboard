@@ -188,7 +188,7 @@ cy.on('tap','node',ev=>{document.getElementById('info').textContent='계좌 ID: 
         for label, color, width in EDGE_STYLES.values()
     )
     st.markdown('<div class="edge-legend"><b>거래선 · XAI 중요도</b>' + swatches +
-                '<span><i style="border-top:2px dashed #667085"></i>선택한 경보 거래</span></div>',
+                '<span><i style="border-top:5px dashed #e11d48"></i>선택한 경보 거래</span></div>',
                 unsafe_allow_html=True)
 
 
