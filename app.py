@@ -231,7 +231,7 @@ def main():
     cols = st.columns(4)
     metric(cols[0], "총 계좌 수", total_accounts, "연결된 DB 전체 · 고유 계좌")
     metric(cols[1], "활성 계좌 수", active, "선택 기간 · 송금 또는 수취")
-    metric(cols[2], "거래 수", sum(daily.values()), "선택 기간 · 원장 거래")
+    metric(cols[2], "거래 수", sum(daily.values()), "선택 기간")
 
     alerts = []
     api_error = None
