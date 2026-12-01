@@ -166,7 +166,15 @@ const cy=cytoscape({container:document.getElementById('cy'),elements:items,
   {selector:'edge',style:{'width':'data(lineWidth)','line-color':'data(lineColor)',
     'target-arrow-color':'data(lineColor)','target-arrow-shape':'triangle',
     'curve-style':'bezier','z-index':'data(lineWidth)'}},
-  {selector:'edge.target',style:{'line-style':'dashed'}}]});
+    {selector:'edge.target', style:{
+    'width': 8,
+    'line-color': '#e11d48',
+    'target-arrow-color': '#e11d48',
+    'target-arrow-scale': 1.35,
+    'line-style': 'dashed',
+    'line-dash-pattern': [14, 4],
+    'z-index': 10
+  }}]});
 cy.on('tap','edge',ev=>{const d=ev.target.data();
  document.getElementById('info').textContent=d.id+' · '+ev.target.source().data('label')+' → '+ev.target.target().data('label')+
  ' · '+Number(d.amount).toLocaleString('ko-KR')+' '+d.currency+
