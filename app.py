@@ -16,6 +16,7 @@ from reporting import create_report_formats, report_ready
 
 
 ALERTS_PER_PAGE = 5
+PAGE_GROUP_SIZE = 5
 # 거래선의 범례 문구, 색, 굵기(px). 계좌 노드의 위험도 색과 별도로 적용한다.
 EDGE_STYLES = {
     "peak": ("최고 중요도", "#ff4757", 5),
@@ -47,6 +48,7 @@ st.markdown("""
 .network-stats div{padding-left:10px;border-left:1px solid #e7eaf0}.network-stats div:first-child{padding:0;border:0}
 .network-stats b,.network-stats small{display:block}.network-stats small{color:#66748a;font-size:11px}
 .st-key-alert_panel,.st-key-graph_panel{padding:14px!important}
+.st-key-alert_pager {column-gap:.3rem;row-gap:.3rem}
 .transaction-id {font-family:ui-monospace,monospace;font-size:.8rem;overflow-wrap:anywhere;user-select:all}
 .edge-legend {display:flex;flex-wrap:wrap;align-items:center;gap:3px 10px;font-size:12px;color:#475569}
 .edge-legend span {display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
@@ -208,14 +210,33 @@ def set_alert_page(page):
     st.session_state["alert_page"] = page
 
 
-def alert_list(alerts, start, end):
-    ordered = sorted(alerts, key=lambda a: a["fraud_score"], reverse=True)
-    ids = [a["transaction_id"] for a in ordered]
-    scope = (start, end, tuple(ids))
-    if st.session_state.get("table_scope") != scope:
-        st.session_state["table_scope"] = scope
-        st.session_state["graph_tx"] = None
-        st.session_state["alert_page"] = 1
+def alert_pager(page, page_count, total):
+    if page_count == 1:
+        st.caption(f"탐지 합계 {total:,}건")
+        return
+
+    first = ((page - 1) // PAGE_GROUP_SIZE) * PAGE_GROUP_SIZE + 1
+    last = min(first + PAGE_GROUP_SIZE - 1, page_count)
+    summary, controls = st.columns([1, 2], gap=None, vertical_alignment="center")
+    summary.caption(f"탐지 합계 {total:,}건 · {page} / {page_count} 페이지")
+    with controls.container(key="alert_pager", horizontal=True, horizontal_alignment="right", gap=None):
+        if first > 1:
+            st.button("‹", key="alerts_prev_group", help="이전 페이지 묶음",
+                      on_click=set_alert_page, args=(first - PAGE_GROUP_SIZE,))
+        for number in range(first, last + 1):
+            st.button(str(number), key=f"alerts_page_{number}",
+                      type="primary" if number == page else "secondary",
+                      help=f"{number}페이지", on_click=set_alert_page, args=(number,))
+        if last < page_count:
+            st.button("›", key="alerts_next_group", help="다음 페이지 묶음",
+                      on_click=set_alert_page, args=(last + 1,))
+
+
+@st.fragment
+def alert_list(ordered, displayed_tx):
+    # 목록 밖의 관계망도 갱신해야 할 때만 대시보드를 다시 실행한다.
+    if st.session_state["graph_tx"] != displayed_tx:
+        st.rerun()
 
     page = st.session_state.get("alert_page", 1)
     page_count = (len(ordered) + ALERTS_PER_PAGE - 1) // ALERTS_PER_PAGE
@@ -254,16 +275,7 @@ def alert_list(alerts, start, end):
         action.download_button("보고서", data=partial(download_html, a),
                                file_name=f"STR_{tx}.html", mime="text/html",
                                key="download_" + tx, disabled=not ready, on_click="ignore")
-    if page_count > 1:
-        summary, previous, following = st.columns([8, 1, 1], gap=None, vertical_alignment="center")
-        summary.caption(f"탐지 합계 {len(ids):,}건 · {page} / {page_count} 페이지")
-        previous.button("이전", key="alerts_prev", disabled=page == 1,
-                        on_click=set_alert_page, args=(page - 1,))
-        following.button("다음", key="alerts_next", disabled=page == page_count,
-                         on_click=set_alert_page, args=(page + 1,))
-    else:
-        st.caption(f"탐지 합계 {len(ids):,}건")
-    return next((a for a in ordered if a["transaction_id"] == st.session_state["graph_tx"]), None)
+    alert_pager(page, page_count, len(ordered))
 
 
 def main():
@@ -305,26 +317,32 @@ def main():
         st.caption("파란 선은 일별 거래 수, 붉은 점은 경보 발생일입니다.")
         trend(start, end, daily, alerts)
 
-    alert = None
+    selected_tx = None
     graph_col, list_col = st.columns([1, 2.45])
     with list_col, st.container(border=True, key="alert_panel"):
         st.markdown("#### 이상거래 탐지 내역")
         if alerts:
             st.caption("탐지된 이상거래를 위험도별로 확인하세요")
-            alert = alert_list(alerts, start, end)
+            ordered = sorted(alerts, key=lambda a: a["fraud_score"], reverse=True)
+            scope = (start, end, tuple(a["transaction_id"] for a in ordered))
+            if st.session_state.get("table_scope") != scope:
+                st.session_state["table_scope"] = scope
+                st.session_state["graph_tx"] = None
+                st.session_state["alert_page"] = 1
+            selected_tx = st.session_state["graph_tx"]
+            alert_list(ordered, selected_tx)
         else:
             st.session_state.pop("table_scope", None)
             st.session_state.pop("graph_tx", None)
             st.info("경보 조회에 실패했습니다." if api_error else "선택 기간에 탐지된 거래가 없습니다.")
 
-    graph = None
     with graph_col, st.container(border=True, key="graph_panel"):
         st.markdown("#### 이상거래 Subgraph")
         st.caption("연결 계좌 간 거래 네트워크를 시각화합니다.")
-        if alert:
+        if selected_tx is not None:
             try:
                 with st.spinner("관계망을 불러오는 중…"):
-                    graph = load_graph(alert["transaction_id"])
+                    graph = load_graph(selected_tx)
                 data = graph["graph"]
                 show_network(data["nodes"], data["edges"], alerts)
                 stats = [(len(data["nodes"]), "연결 계좌 수"),
