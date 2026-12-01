@@ -214,7 +214,7 @@ def alert_list(alerts, start, end):
                                file_name=f"STR_{tx}.html", mime="text/html",
                                key="download_" + tx, disabled=not ready, on_click="ignore")
     if page_count > 1:
-        summary, previous, following = st.columns([4, 1, 1], vertical_alignment="center")
+        summary, previous, following = st.columns([8, 1, 1], gap=None, vertical_alignment="center")
         summary.caption(f"탐지 합계 {len(ids):,}건 · {page} / {page_count} 페이지")
         previous.button("이전", key="alerts_prev", disabled=page == 1,
                         on_click=set_alert_page, args=(page - 1,))
