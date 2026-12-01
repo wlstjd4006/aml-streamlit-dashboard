@@ -179,7 +179,7 @@ def alert_list(alerts, start, end):
     page = st.session_state.get("alert_page", 1)
     page_count = (len(ordered) + ALERTS_PER_PAGE - 1) // ALERTS_PER_PAGE
     offset = (page - 1) * ALERTS_PER_PAGE
-    widths = [0.4, 1.30, 2.20, 1.05, 1.65, 1.3, 0.85, 0.95]
+    widths = [0.4, 1.325, 2.15, 1.0, 1.65, 1.45, 0.85, 0.95]
     headers = ["", "탐지 계좌", "거래 ID", "거래 일시", "거래 금액", "탐지 유형", "위험도 ↓", "조치"]
     for col, title in zip(st.columns(widths, gap=None), headers):
         if title:
