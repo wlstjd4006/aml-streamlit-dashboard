@@ -15,6 +15,8 @@ from ledger import database_path, overview, period_stats
 from reporting import create_report_formats, report_ready
 
 
+ALERTS_PER_PAGE = 5
+
 st.set_page_config(page_title="이상거래 탐지 대시보드", layout="wide")
 st.markdown("""
 <style>
@@ -38,6 +40,7 @@ st.markdown("""
 .network-stats div{padding-left:10px;border-left:1px solid #e7eaf0}.network-stats div:first-child{padding:0;border:0}
 .network-stats b,.network-stats small{display:block}.network-stats small{color:#66748a;font-size:11px}
 .st-key-alert_panel,.st-key-graph_panel{padding:14px!important}
+.transaction-id {font-family:ui-monospace,monospace;font-size:.8rem;overflow-wrap:anywhere;user-select:all}
 </style>""", unsafe_allow_html=True)
 
 # 반복 조회는 잠시 캐시한다. API 오류는 0건으로 저장하지 않는다.
@@ -156,11 +159,12 @@ def download_html(alert):
     return html.encode("utf-8")
 
 
-def select_row(tx, ids):
-    selected = tx if st.session_state["pick_" + tx] else None
-    st.session_state["graph_tx"] = selected
-    for other in ids:
-        st.session_state["pick_" + other] = other == selected
+def select_row(tx):
+    st.session_state["graph_tx"] = tx if st.session_state["pick_" + tx] else None
+
+
+def set_alert_page(page):
+    st.session_state["alert_page"] = page
 
 
 def alert_list(alerts, start, end):
@@ -170,31 +174,37 @@ def alert_list(alerts, start, end):
     if st.session_state.get("table_scope") != scope:
         st.session_state["table_scope"] = scope
         st.session_state["graph_tx"] = None
-        for tx in ids:
-            st.session_state["pick_" + tx] = False
+        st.session_state["alert_page"] = 1
 
-    widths = [0.45, 2.2, 1.3, 1.6, 1.4, 1, 1.3]
-    headers = ["", "탐지 계좌", "거래 일시", "거래 금액", "탐지 유형", "위험도 ↓", "조치"]
+    page = st.session_state.get("alert_page", 1)
+    page_count = (len(ordered) + ALERTS_PER_PAGE - 1) // ALERTS_PER_PAGE
+    offset = (page - 1) * ALERTS_PER_PAGE
+    widths = [0.4, 1.65, 1.95, 1.15, 1.65, 1.2, 0.85, 0.95]
+    headers = ["", "탐지 계좌", "거래 ID", "거래 일시", "거래 금액", "탐지 유형", "위험도 ↓", "조치"]
     for col, title in zip(st.columns(widths, gap=None), headers):
         if title:
             col.caption(title)
 
-    totals = Counter()
     ready = report_ready()
     if not ready:
         st.caption("보고서 다운로드에는 서버의 OpenAI API 키가 필요합니다.")
-    for a in ordered:
+    for a in ordered[offset:offset + ALERTS_PER_PAGE]:
         tx = a["transaction_id"]
-        pick, who, when, money, kind, badge, action = st.columns(widths, gap=None, vertical_alignment="center")
-        pick.checkbox(f"{tx} 선택", key="pick_" + tx, label_visibility="collapsed",
-                      on_change=select_row, args=(tx, ids))
+        pick, who, tx_col, when, money, kind, badge, action = st.columns(widths, gap=None, vertical_alignment="center")
+        # 화면에서 사라진 체크박스도 다시 표시할 때 선택한 거래와 일치시킨다.
+        pick_key = "pick_" + tx
+        selected = tx == st.session_state["graph_tx"]
+        if st.session_state.get(pick_key, False) != selected:
+            st.session_state[pick_key] = selected
+        pick.checkbox(f"{tx} 선택", key=pick_key, label_visibility="collapsed",
+                      on_change=select_row, args=(tx,))
         sender = escape(account_label(str(a["sender_account"])))
         receiver = escape(account_label(str(a["receiver_account"])))
         who.markdown(f"<b>{sender}</b><br><small>수취 {receiver}</small>", unsafe_allow_html=True)
+        tx_col.markdown(f'<span class="transaction-id">{escape(tx)}</span>', unsafe_allow_html=True)
         stamp = pd.Timestamp(a["timestamp"]).tz_convert("UTC")
         when.text(stamp.strftime("%m.%d %H:%M"))
         amount = Decimal(str(a["amount"]))
-        totals[a["currency"]] += amount
         money.text(f"{amount:,} {a['currency']}")
         kind.text(a.get("predicted_typology") or "미제공")
         risk, ink, _ = risk_style(a["fraud_score"])
@@ -203,9 +213,15 @@ def alert_list(alerts, start, end):
         action.download_button("보고서", data=partial(download_html, a),
                                file_name=f"STR_{tx}.html", mime="text/html",
                                key="download_" + tx, disabled=not ready, on_click="ignore")
-    amounts = " · ".join(f"{v:,} {k}" for k, v in sorted(totals.items()))
-    types = {a["predicted_typology"] for a in ordered if a.get("predicted_typology")}
-    st.caption(f"탐지 합계 {len(ids)}건")
+    if page_count > 1:
+        summary, previous, following = st.columns([4, 1, 1], vertical_alignment="center")
+        summary.caption(f"탐지 합계 {len(ids):,}건 · {page} / {page_count} 페이지")
+        previous.button("이전", key="alerts_prev", disabled=page == 1,
+                        on_click=set_alert_page, args=(page - 1,))
+        following.button("다음", key="alerts_next", disabled=page == page_count,
+                         on_click=set_alert_page, args=(page + 1,))
+    else:
+        st.caption(f"탐지 합계 {len(ids):,}건")
     return next((a for a in ordered if a["transaction_id"] == st.session_state["graph_tx"]), None)
 
 
