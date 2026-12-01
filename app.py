@@ -170,7 +170,7 @@ const cy=cytoscape({container:document.getElementById('cy'),elements:items,
 cy.on('tap','edge',ev=>{const d=ev.target.data();
  document.getElementById('info').textContent=d.id+' · '+ev.target.source().data('label')+' → '+ev.target.target().data('label')+
  ' · '+Number(d.amount).toLocaleString('ko-KR')+' '+d.currency+
- ' · XAI 중요도 '+(d.importance == null ? '미제공' : d.importance);});
+ ' · XAI 중요도 '+(d.importance == null ? ': 해당 거래' : d.importance);});
 cy.on('tap','node',ev=>{document.getElementById('info').textContent='계좌 ID: '+ev.target.data('label')+' · '+ev.target.data('risk');});
 }
 </script></body></html>""".replace("__DATA__", data)
