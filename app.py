@@ -214,11 +214,7 @@ def download_html(alert):
 
 
 def select_row(tx):
-    previous = st.session_state.get("graph_tx")
-    selected = st.session_state["pick_" + tx]
-    if selected and previous is not None and previous != tx:
-        st.session_state["pick_" + previous] = False
-    st.session_state["graph_tx"] = tx if selected else None
+    st.session_state["graph_tx"] = tx
 
 
 def set_alert_page(page):
@@ -252,7 +248,7 @@ ALERT_SORT_OPTIONS = {
     "amount": ("거래 금액", "작은 금액순", "큰 금액순"),
     "fraud_score": ("위험 점수", "낮은 순", "높은 순"),
 }
-ALERT_COLUMNS = [1.62, .33, 1.88, 1.22, 1.2, 1.16, 1.15, 1.02]
+ALERT_COLUMNS = [1.72, 2.02, 1.25, 1.19, 1.19, 1.16, 1.04]
 
 
 def set_alert_sort(field, descending):
@@ -421,10 +417,10 @@ def alert_list(alerts, displayed_tx):
 
     with st.container(key="alert_grid"):
         with st.container(key="alert_columns"):
-            who, pick, tx_col, when, money, kind, badge, action = st.columns(
+            who, tx_col, when, money, kind, badge, action = st.columns(
                 ALERT_COLUMNS, gap=None, vertical_alignment="center",
             )
-            for column, label in ((who, "탐지 계좌"), (pick, ""), (tx_col, "거래 ID"),
+            for column, label in ((who, "탐지 계좌"), (tx_col, "거래 ID"),
                                   (kind, "탐지 유형"), (action, "보고서")):
                 column.html(f'<div class="alert-column-title">{label}</div>')
             alert_sort_header(when, "timestamp", order)
@@ -439,23 +435,20 @@ def render_alert_row(alert, displayed_tx, ready):
     tx = alert["transaction_id"]
     selected = tx == displayed_tx
     row = st.container(key="alert_row_" + tx)
-    who, pick, tx_col, when, money, kind, badge, action = row.columns(
+    sender = account_label(str(alert["sender_account"]))
+    receiver = account_label(str(alert["receiver_account"]))
+    # 셀 전체는 행 선택 버튼으로 동작하고, 보고서는 자체 버튼으로 다운로드한다.
+    selection_label = f"{tx} · {sender} · " + ("관계망 선택됨" if selected else "관계망 보기")
+    row.button(selection_label, key="select_alert_" + tx, type="primary" if selected else "tertiary",
+               width="stretch", on_click=select_row, args=(tx,))
+    who, tx_col, when, money, kind, badge, action = row.columns(
         ALERT_COLUMNS, gap=None, vertical_alignment="center",
     )
     label, symbol, tone = alert_typology(alert)
     icon = type_icon_html(label, symbol, tone)
-    sender = escape(account_label(str(alert["sender_account"])))
-    receiver = escape(account_label(str(alert["receiver_account"])))
-    who.html(f'<div class="alert-account">{icon}<div><b>{sender}</b>'
-             f'<small>수취 {receiver}</small></div></div>')
+    who.html(f'<div class="alert-account">{icon}<div><b>{escape(sender)}</b>'
+             f'<small>수취 {escape(receiver)}</small></div></div>')
     tx_col.html(f'<span class="transaction-id">{escape(tx)}</span>')
-
-    # 페이지나 정렬이 바뀌어도 체크 상태는 거래 ID와 일치해야 한다.
-    pick_key = "pick_" + tx
-    if st.session_state.get(pick_key, False) != selected:
-        st.session_state[pick_key] = selected
-    pick.checkbox(f"{tx} 선택", key=pick_key, label_visibility="collapsed",
-                  on_change=select_row, args=(tx,))
 
     stamp = alert_stamp(alert)
     if pd.isna(stamp):
@@ -602,8 +595,7 @@ def main():
                 st.warning(str(exc))
                 st.button("관계망 다시 조회", key="retry_graph")
         else:
-            st.html('<div class="network-empty">탐지 내역에서 거래를 체크하면 '
-                    '계좌 관계망이 표시됩니다.</div>')
+            st.html('<div class="network-empty">탐지 내역의 거래 행을 누르면 계좌 관계망이 표시됩니다.</div>')
 
 
 main()

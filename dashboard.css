@@ -225,8 +225,8 @@
 .chart-key-alert::before { width: 7px; height: 7px; border-radius: 50%; background: #ca4d66; }
 .st-key-alert_panel h3, .st-key-graph_panel h3 { font-size: 1.15rem; letter-spacing: -.025em; }
 .st-key-alert_grid {
-  --grid-layout: minmax(0,1.62fr) 2rem minmax(0,1.88fr) minmax(0,1.22fr)
-                 minmax(0,1.2fr) minmax(0,1.16fr) minmax(0,1.15fr) minmax(0,1.02fr);
+  --grid-layout: minmax(0,1.72fr) minmax(0,2.02fr) minmax(0,1.25fr)
+                 minmax(0,1.19fr) minmax(0,1.19fr) minmax(0,1.16fr) minmax(0,1.04fr);
   border: 1px solid var(--fg-border);
   border-radius: 9px;
 }
@@ -246,7 +246,6 @@
   justify-content: center;
 }
 .st-key-alert_grid [data-testid="stColumn"]:last-child { border-right: 0; }
-.st-key-alert_grid [data-testid="stColumn"]:nth-child(2) { padding-inline: .42rem; }
 .st-key-alert_grid .st-key-alert_columns [data-testid="stColumn"] { padding-block: 0; }
 .st-key-alert_grid .st-key-alert_columns [data-testid="stColumn"]:has([data-testid="stPopover"]) { padding-inline: 0; }
 .st-key-alert_columns {
@@ -288,12 +287,53 @@
   border-radius: 6px;
 }
 [class*="st-key-alert_sort_menu_"] [data-testid="stButton"] button p { font-size: .84rem; }
-[class*="st-key-alert_row_"] { border-top: 1px solid var(--fg-border); }
+.st-key-alert_grid [class*="st-key-alert_row_"] {
+  position: relative;
+  border-top: 1px solid var(--fg-border);
+}
 .st-key-alert_grid [data-testid="stLayoutWrapper"]:last-child > [class*="st-key-alert_row_"] {
   border-radius: 0 0 8px 8px;
 }
-[class*="st-key-alert_row_"]:hover, [class*="st-key-alert_row_"]:focus-within { background: #faf9fe; }
-[class*="st-key-alert_row_"]:has(input:checked) { background: #f5f1ff; }
+.st-key-alert_grid [class*="st-key-alert_row_"]:hover { background: #f8f6ff; }
+.st-key-alert_grid [class*="st-key-alert_row_"]:has([class*="st-key-select_alert_"] button[kind="primary"]) {
+  background: #f3eeff;
+  box-shadow: inset 3px 0 var(--fg-accent);
+}
+/* A native button provides the row's hit area and keyboard focus. */
+.st-key-alert_grid [class*="st-key-select_alert_"] {
+  position: absolute;
+  inset: 0;
+  width: auto !important;
+  z-index: 1;
+}
+.st-key-alert_grid [class*="st-key-select_alert_"] [data-testid="stButton"] { height: 100%; }
+.st-key-alert_grid [class*="st-key-select_alert_"] button {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent !important;
+  box-shadow: none;
+  cursor: pointer;
+}
+.st-key-alert_grid [class*="st-key-select_alert_"] button > * {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.st-key-alert_grid [class*="st-key-select_alert_"] button:focus-visible {
+  outline: 2px solid var(--fg-accent);
+  outline-offset: -2px;
+}
+.st-key-alert_grid [data-testid="stDownloadButton"] {
+  position: relative;
+  z-index: 2;
+  pointer-events: none;
+}
+.st-key-alert_grid [data-testid="stDownloadButton"] button { pointer-events: auto; }
 .alert-account {
   display: flex;
   align-items: center;
