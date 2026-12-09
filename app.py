@@ -16,7 +16,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from api import get_alerts, get_graph
-from ledger import database_path, overview, period_stats
+from ledger import overview, period_stats, transaction_details
 from reporting import create_report_formats, report_ready
 
 
@@ -37,6 +37,7 @@ st.html(Path(__file__).with_name("dashboard.css"))
 load_overview = st.cache_data(ttl=3600)(overview)
 load_stats = st.cache_data(ttl=300)(period_stats)
 load_alerts = st.cache_data(ttl=300, show_spinner=False)(get_alerts)
+load_trend_ledger = st.cache_data(ttl=300, max_entries=8, show_spinner=False)(transaction_details)
 
 
 @st.cache_resource
@@ -72,43 +73,88 @@ def metric(column, title, value, note, samples=(), alert=False):
                     f'<span>{escape(note)}</span>{bars}</div>', unsafe_allow_html=True)
 
 
-def trend(start, end, daily, alerts):
-    """같은 축에서 작은 경보 건수가 사라지지 않도록 발생일을 점으로 표시한다."""
-    counts = Counter(a["timestamp"][:10] for a in alerts)
-    days = pd.date_range(start, end)
-    df = pd.DataFrame({
-        "날짜": days, "거래": [daily.get(d.date().isoformat(), 0) for d in days],
-        "탐지": [counts.get(d.date().isoformat(), 0) for d in days],
-    })
-    tip = [alt.Tooltip("날짜:T", format="%Y-%m-%d"), "거래:Q"]
-    if alerts:
-        tip.append("탐지:Q")
-    base = alt.Chart(df).encode(
-        x=alt.X("날짜:T", title=None, axis=alt.Axis(format="%m/%d", grid=False, tickCount=8)),
-        y=alt.Y("거래:Q", title=None, axis=alt.Axis(tickCount=5)),
+TREND_BANDS = {
+    "기타 원장 거래": "#5B57D3",
+    "중위험 경보": "#0D9A87",
+    "고위험 경보": "#E65B12",
+}
+
+
+def daily_trend_rows(start, end, daily, alerts, ledger_details):
+    """원장에 일치하는 경보를 원장 시각으로 배정해 당일 전체 거래 수를 보존한다."""
+    scores = {
+        alert["transaction_id"]: alert.get("fraud_score") for alert in alerts if alert.get("is_alert") is True
+    }
+    counts = Counter(
+        (ledger_details[tx]["timestamp"][:10], risk_style(score)[0])
+        for tx, score in scores.items() if tx in ledger_details and score is not None
     )
-    line = base.mark_line(color="#6451d8", strokeWidth=2.5, point=len(days) == 1)
-    dots = base.transform_filter(alt.datum["탐지"] > 0).mark_circle(
-        size=68, color="#ca4d66", opacity=1, stroke="white", strokeWidth=1.5,
-    )
-    area = base.mark_area(color=alt.Gradient(
-        gradient="linear", x1=0, y1=1, x2=0, y2=0,
-        stops=[alt.GradientStop(color="#f9f6ff", offset=0), alt.GradientStop(color="#dcd2ff", offset=1)],
-    ), opacity=1)
+    rows = []
+    for day in pd.date_range(start, end):
+        key = day.date().isoformat()
+        total = daily.get(key, 0)
+        medium, high = counts[key, "중위험"], counts[key, "고위험"]
+        other = total - medium - high
+        if other < 0:
+            raise ValueError("원장 거래 수와 대조한 경보 수가 일치하지 않습니다.")
+        rows.append({"날짜": day, "전체 거래": total, "기타 원장 거래": other,
+                     "중위험 경보": medium, "고위험 경보": high})
+    return rows
+
+
+@st.fragment
+def trend(rows, warning=None):
+    with st.container(key="trend_toolbar", horizontal=True, horizontal_alignment="distribute",
+                      vertical_alignment="center"):
+        st.html('<div class="panel-heading"><h2>일별 거래 추이</h2></div>', width="content")
+        mode = st.segmented_control("거래 추이 표시 단위", ["건수", "비율"], default="건수",
+                                    key="trend_mode", label_visibility="collapsed")
+    bands = TREND_BANDS if warning is None else {"원장 전체 거래": TREND_BANDS["기타 원장 거래"]}
+    legend = "".join(f'<span style="--series-color:{color}">{label}</span>' for label, color in bands.items())
+    st.html(f'<div class="chart-keys" aria-label="일별 거래 추이 범례">{legend}</div>')
+    if warning:
+        st.caption(warning)
+
+    ratio = mode == "비율"
+    daily = pd.DataFrame(rows)
+    if warning:
+        daily["원장 전체 거래"] = daily["전체 거래"]
+    if ratio:
+        denominator = daily["전체 거래"].where(daily["전체 거래"] > 0, 1)
+        daily[list(bands)] = daily[list(bands)].div(denominator, axis=0)
+
+    # 각 띠의 하단과 상단을 함께 그려 누적 경계선과 채움이 일치한다.
+    bottom = pd.Series(0, index=daily.index)
+    layers = []
+    for band in bands:
+        top = bottom + daily[band]
+        layers.append(pd.DataFrame({"날짜": daily["날짜"], "구분": band, "하단": bottom, "상단": top}))
+        bottom = top
+    x = alt.X("날짜:T", title=None, axis=alt.Axis(format="%m/%d", grid=False, tickCount=8))
+    number_format = ".0%" if ratio else ",d"
+    y = alt.Y("상단:Q", title=None, stack=None, axis=alt.Axis(format=number_format, tickCount=6),
+              scale=alt.Scale(domain=[0, 1]) if ratio else alt.Scale(zero=True))
+    color = alt.Color("구분:N", legend=None, scale=alt.Scale(domain=list(bands), range=list(bands.values())))
+    base = alt.Chart(pd.concat(layers, ignore_index=True)).encode(x=x, y=y, color=color)
+    area = (base.mark_area(interpolate="monotone", opacity=.27, clip=True) if len(rows) > 1
+            else base.mark_bar(size=44, opacity=.75)).encode(y2="하단:Q")
+    line = base.mark_line(interpolate="monotone", strokeWidth=2.2, point=len(rows) == 1, clip=True)
+
+    tooltip = [alt.Tooltip("날짜:T", format="%Y-%m-%d"),
+               alt.Tooltip("전체 거래:Q", title="원장 합계", format=",d")]
+    tooltip.extend(alt.Tooltip(field=band, type="quantitative", format=".1%" if ratio else ",d")
+                   for band in bands if band != "원장 전체 거래")
     hover = alt.selection_point(fields=["날짜"], nearest=True, on="pointerover",
                                 clear="pointerout", empty=False)
-    track = base.mark_point(opacity=0).add_params(hover).encode(tooltip=tip)
-    guide = base.mark_rule(color="#9e8ce4", strokeDash=[4, 4]).encode(
-        y=alt.value(0), y2=alt.value("height"), opacity=alt.when(hover).then(alt.value(1)).otherwise(alt.value(0)),
+    dates = alt.Chart(daily).encode(x=x)
+    guide = dates.mark_rule(color="#908ba5", strokeDash=[4, 4]).encode(
+        opacity=alt.when(hover).then(alt.value(.8)).otherwise(alt.value(0))
     )
-    active_dot = base.mark_circle(size=72, color="#6451d8", stroke="white").encode(
-        opacity=alt.when(hover).then(alt.value(1)).otherwise(alt.value(0)),
+    track = dates.mark_point(opacity=0).encode(y=alt.value(0), tooltip=tooltip).add_params(hover)
+    chart = (area + line + guide + track).properties(height=305).configure_view(stroke=None).configure_axis(
+        gridColor="#eeedf5", domain=False, tickSize=0, labelPadding=9, labelColor="#5f6477"
     )
-    chart = (area + line + dots + guide + active_dot + track).properties(height=238).configure_view(
-        stroke=None,
-    ).configure_axis(gridColor="#eeedf5", domain=False, tickSize=0, labelPadding=9, labelColor="#5f6477")
-    with st.container(key=f"trend_range_{start}_{end}"):
-        st.altair_chart(chart, theme=None, width="stretch")
+    st.altair_chart(chart, theme=None, width="stretch", key="daily_stacked_trend")
 
 
 def account_label(account_id: str) -> str:
@@ -701,10 +747,15 @@ def main():
     with st.container(key="analysis_charts"):
         timeline, risk = st.columns([1.3, 1])
     with timeline.container(border=True, key="trend_panel"):
-        st.html('<div class="panel-heading"><h2>일별 거래 추이</h2>'
-                '<div class="chart-keys"><span class="chart-key-volume">거래 수</span>'
-                '<span class="chart-key-alert">경보 발생일</span></div></div>')
-        trend(start, end, daily, alerts)
+        trend_warning = "경보를 불러오지 못해 원장 전체 거래를 표시합니다." if api_error else None
+        try:
+            ids = tuple(sorted({a["transaction_id"] for a in alerts}))
+            ledger_details = load_trend_ledger(ids) if ids else {}
+            trend_rows = daily_trend_rows(start, end, daily, alerts, ledger_details)
+        except (RuntimeError, ValueError):
+            trend_warning = "경보와 원장을 대조할 수 없어 원장 전체 거래를 표시합니다."
+            trend_rows = daily_trend_rows(start, end, daily, [], {})
+        trend(trend_rows, trend_warning)
 
     with risk.container(border=True, key="risk_panel"):
         st.html('<div class="panel-heading"><h2>탐지 유형별 경보</h2></div>')
