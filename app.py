@@ -569,8 +569,8 @@ def main():
           </div>
         </nav>
         <header class="fg-heading">
-          <h1 id="overview"><span class="fg-symbol" aria-hidden="true">insights</span>이상거래 모니터링</h1>
-          <p>기간별 거래 활동 · 이상거래 탐지 · UTC</p>
+          <h1 id="overview"><span class="fg-symbol" aria-hidden="true">insights</span>이상거래 모니터링</h2>
+          <p>기간별 거래 활동 · 이상거래 탐지</p>
         </header>
         <script>
           (() => {
