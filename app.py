@@ -104,7 +104,7 @@ def trend(start, end, daily, alerts):
     active_dot = base.mark_circle(size=72, color="#6451d8", stroke="white").encode(
         opacity=alt.when(hover).then(alt.value(1)).otherwise(alt.value(0)),
     )
-    chart = (area + line + dots + guide + active_dot + track).properties(height=260).configure_view(
+    chart = (area + line + dots + guide + active_dot + track).properties(height=238).configure_view(
         stroke=None,
     ).configure_axis(gridColor="#eeedf5", domain=False, tickSize=0, labelPadding=9, labelColor="#5f6477")
     with st.container(key=f"trend_range_{start}_{end}"):
@@ -428,13 +428,56 @@ def typology_summary(alerts, failed=False):
         return
 
     counts, missing = typology_counts(alerts)
-    shown, remaining = counts[:5], counts[5:]
-    if missing:
-        shown.append((None, missing))
-    st.html(_summary_rows(shown, len(alerts)))
+    total = len(alerts)
+    palette = ["#5B57D3", "#0D9A87", "#E65B12", "#CD3E98", "#0C83D7", "#B57B09"]
+    available = len(palette) - bool(missing)
+    limit = available if len(counts) <= available else available - 1
+    shown, remaining = counts[:limit], counts[limit:]
     if remaining:
-        with st.expander(f"나머지 유형 {len(remaining):,}개"):
-            st.html(_summary_rows(remaining, len(alerts)))
+        shown.append(("기타 유형", sum(count for _, count in remaining)))
+    labels = [label for label, _ in shown]
+    colors = palette[:len(shown)]
+    if missing:
+        shown.append(("미제공", missing))
+        labels.append("미제공")
+        colors.append("#9699AD")
+
+    records = pd.DataFrame([
+        {"유형": label, "경보 건수": count, "비율": count / total, "순서": position}
+        for position, (label, count) in enumerate(shown)
+    ])
+    hovered = alt.selection_point(fields=["유형"], on="pointerover", clear="pointerout")
+    ring = alt.Chart(records).mark_arc(
+        innerRadius=91, outerRadius=126, cornerRadius=7, padAngle=0.023,
+        stroke="#FFFFFF", strokeWidth=1,
+    ).encode(
+        theta=alt.Theta("경보 건수:Q", stack=True),
+        color=alt.Color("유형:N", scale=alt.Scale(domain=labels, range=colors), legend=None),
+        order=alt.Order("순서:Q", sort="ascending"),
+        opacity=alt.when(hovered).then(alt.value(1)).otherwise(alt.value(.55)),
+        tooltip=[alt.Tooltip("유형:N"), alt.Tooltip("경보 건수:Q", format=",d"),
+                 alt.Tooltip("비율:Q", format=".1%")],
+    ).add_params(hovered)
+    center = alt.Chart(pd.DataFrame({"값": [f"{total:,}건"]}))
+    number = center.mark_text(fontSize=27, fontWeight=700, dy=-9, color="#211E35").encode(text="값:N")
+    caption = center.mark_text(text="총 경보", fontSize=12, dy=16, color="#625F77")
+    chart = (ring + number + caption).properties(
+        height=277, description="선택 기간에 발생한 경보의 탐지 유형별 건수와 비율",
+    ).configure_view(stroke=None)
+    st.altair_chart(chart, theme=None, width="stretch", key="typology_donut")
+
+    legend = []
+    for (label, count), color in zip(shown, colors):
+        detail = escape(f"{label} · {count:,}건 ({count / total:.1%})")
+        legend.append(
+            f'<li class="typology-legend-item" data-count="{count}" title="{detail}">'
+            f'<i style="background:{color}" aria-hidden="true"></i>{escape(label)}</li>'
+        )
+    st.html(f'<ul class="typology-legend" aria-label="탐지 유형별 경보, 총 {total:,}건">'
+            f'{"".join(legend)}</ul>')
+    if remaining:
+        with st.expander(f"기타 유형 {len(remaining):,}개"):
+            st.html(_summary_rows(remaining, total))
 
 
 @st.fragment
@@ -656,7 +699,7 @@ def main():
     metric(cols[3], "이상 탐지 건수", None if api_error else len(alerts), "선택 기간 · 일별 경보",
            [] if api_error else [counts[d.date().isoformat()] for d in days], alert=True)
     with st.container(key="analysis_charts"):
-        timeline, risk = st.columns([2.5, 1])
+        timeline, risk = st.columns([1.3, 1])
     with timeline.container(border=True, key="trend_panel"):
         st.html('<div class="panel-heading"><h2>일별 거래 추이</h2>'
                 '<div class="chart-keys"><span class="chart-key-volume">거래 수</span>'
