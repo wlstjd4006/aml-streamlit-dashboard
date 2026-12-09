@@ -5,6 +5,7 @@ from datetime import timedelta
 from functools import partial
 from html import escape
 from pathlib import Path
+from unicodedata import normalize
 import json
 
 import altair as alt
@@ -52,21 +53,6 @@ def metric(column, title, value, note, samples=(), alert=False):
         bars = f'<div class="mini {"alert" if alert else ""}" aria-hidden="true">{marks}</div>'
     column.markdown(f'<div class="kpi"><small>{escape(title)}</small><strong>{number}</strong>'
                     f'<span>{escape(note)}</span>{bars}</div>', unsafe_allow_html=True)
-
-
-def risk_summary(alerts, failed):
-    if failed:
-        st.caption("경보 데이터를 불러올 수 없습니다.")
-        return
-    high = sum(a["fraud_score"] >= .90 for a in alerts)
-    rows = [("고위험", high, "#ca4d66"), ("중위험", len(alerts) - high, "#d8903d")]
-    bands = "".join(f'<i style="background:{color};flex:{n}"></i>' for _, n, color in rows if n)
-    labels = "".join(f'<div class="distrow"><i class="dot" style="background:{c}"></i>'
-                     f'{label}<b>{n:,}건</b></div>' for label,n,c in rows)
-    st.markdown(f'<div class="distribution">'
-                f'<div class="dist-total">{len(alerts):,}<span>건</span></div>'
-                f'<div class="distbar">{bands}</div>{labels}'
-                '<div class="distnote">고위험 기준 · 모델 점수 0.90 이상</div></div>', unsafe_allow_html=True)
 
 
 def trend(start, end, daily, alerts):
@@ -202,6 +188,11 @@ cy.on('tap','edge',ev=>{const d=ev.target.data();
  ' · '+Number(d.amount).toLocaleString('ko-KR')+' '+d.currency+
  ' · XAI 중요도 '+(d.importance == null ? ': 해당 거래' : d.importance);});
 cy.on('tap','node',ev=>{document.getElementById('info').textContent='계좌 ID: '+ev.target.data('label')+' · '+ev.target.data('risk');});
+const canvasArea = document.getElementById('cy');
+new ResizeObserver(() => {
+  cy.resize();
+  cy.fit(undefined, 32);
+}).observe(canvasArea);
 }
 </script></body></html>""".replace("__DATA__", data)
     components.html(html.replace("__HEIGHT__", str(height)), height=height + 2, scrolling=False)
@@ -223,7 +214,11 @@ def download_html(alert):
 
 
 def select_row(tx):
-    st.session_state["graph_tx"] = tx if st.session_state["pick_" + tx] else None
+    previous = st.session_state.get("graph_tx")
+    selected = st.session_state["pick_" + tx]
+    if selected and previous is not None and previous != tx:
+        st.session_state["pick_" + previous] = False
+    st.session_state["graph_tx"] = tx if selected else None
 
 
 def set_alert_page(page):
@@ -253,36 +248,33 @@ def alert_pager(page, page_count, total):
 
 
 ALERT_SORT_OPTIONS = {
-    "위험 점수 · 높은 순": ("fraud_score", True),
-    "위험 점수 · 낮은 순": ("fraud_score", False),
-    "거래 일시 · 최신순": ("timestamp", True),
-    "거래 일시 · 오래된 순": ("timestamp", False),
-    "거래 금액 · 통화별 큰 금액순": ("amount", True),
-    "거래 금액 · 통화별 작은 금액순": ("amount", False),
+    "timestamp": ("거래 일시", "오래된 순", "최신순"),
+    "amount": ("거래 금액", "작은 금액순", "큰 금액순"),
+    "fraud_score": ("위험 점수", "낮은 순", "높은 순"),
 }
+ALERT_COLUMNS = [1.62, .33, 1.88, 1.22, 1.2, 1.16, 1.15, 1.02]
 
-# API가 제공하는 탐지 유형을 아이콘에 연결한다. 낯선 유형도 원래 이름을 표시한다.
-ALERT_TYPE_ICONS = {
-    "structuring": ("≋", "amber"),
-    "자금세탁": ("≋", "amber"),
-    "smurfing": ("≋", "amber"),
-    "layering": ("▤", "purple"),
-    "stack": ("▤", "purple"),
-    "cycle": ("⟳", "blue"),
-    "roundtripping": ("⟳", "blue"),
-    "이상반복": ("⟳", "blue"),
-    "rapidmovement": ("»", "teal"),
-    "시간대이상": ("◷", "blue"),
-    "largepayment": ("↑", "rose"),
-    "고액이체": ("↑", "rose"),
-    "fanin": ("⇥", "teal"),
-    "fanout": ("⇤", "teal"),
-    "scattergather": ("↔", "rose"),
-    "gatherscatter": ("⇄", "rose"),
-    "bipartite": ("↔", "rose"),
-    "random": ("⤨", "blue"),
-}
 
+def set_alert_sort(field, descending):
+    st.session_state["alert_sort_order"] = (field, descending)
+    set_alert_page(1)
+
+
+def alert_sort_header(column, field, order):
+    title, low, high = ALERT_SORT_OPTIONS[field]
+    arrow = ("↓ " if order[1] else "↑ ") if order[0] == field else ""
+    with column.container(key=f"alert_sort_{field}"):
+        with st.popover(arrow + title, type="tertiary", width="stretch"):
+            with st.container(key=f"alert_sort_menu_{field}"):
+                if field == "timestamp":
+                    st.caption("UTC")
+                elif field == "amount":
+                    st.caption("같은 통화 안에서 금액 비교")
+                for descending, label, direction in ((False, low, "asc"), (True, high, "desc")):
+                    st.button(label, key=f"alert_order_{field}_{direction}",
+                              icon=":material/arrow_downward:" if descending else ":material/arrow_upward:",
+                              type="tertiary", width="stretch",
+                              on_click=set_alert_sort, args=(field, descending))
 
 def decimal_value(value):
     try:
@@ -296,9 +288,7 @@ def alert_stamp(alert):
     return pd.to_datetime(alert.get("timestamp"), utc=True, errors="coerce")
 
 
-def sort_alerts(alerts, option):
-    field, descending = ALERT_SORT_OPTIONS[option]
-
+def sort_alerts(alerts, field, descending):
     def key(alert):
         tx = alert["transaction_id"]
         if field == "timestamp":
@@ -317,13 +307,101 @@ def sort_alerts(alerts, option):
     return sorted(alerts, key=key)
 
 
+# SAML-D 유형 이름의 구분 기호를 무시해 표시 아이콘을 고른다.
+# 탐지 유형의 실제 문구와 집계는 Results API에서 전달된 값을 사용한다.
+TYPE_VISUALS = {
+    "structuring": ("splitscreen", "amber"),
+    "cashwithdrawal": ("account_balance_wallet", "amber"),
+    "depositsend": ("swap_horiz", "amber"),
+    "smurfing": ("grid_view", "amber"),
+    "layeredfanin": ("layers", "violet"),
+    "layeredfanout": ("device_hub", "violet"),
+    "stackedbipartite": ("stacks", "violet"),
+    "behaviouralchange1": ("timeline", "blue"),
+    "behaviouralchange2": ("query_stats", "blue"),
+    "bipartite": ("settings_ethernet", "teal"),
+    "cycle": ("cycle", "teal"),
+    "fanin": ("call_merge", "teal"),
+    "gatherscatter": ("compare_arrows", "teal"),
+    "scattergather": ("sync_alt", "teal"),
+    "singlelarge": ("paid", "rose"),
+    "fanout": ("call_split", "teal"),
+    "overinvoicing": ("receipt_long", "rose"),
+    "behavioralchange1": ("timeline", "blue"),
+    "behavioralchange2": ("query_stats", "blue"),
+    "layering": ("layers", "violet"),
+    "largepayment": ("paid", "rose"),
+    "rapidmovement": ("speed", "blue"),
+}
+
+
+def model_typology(alert):
+    """모델 유형의 유효한 문자열을 반환한다. 원장 유형이나 위험 점수로 추정하지 않는다."""
+    label = alert.get("predicted_typology")
+    if not isinstance(label, str):
+        return None
+    return label.strip() or None
+
+
 def alert_typology(alert):
-    label = str(alert.get("predicted_typology") or "").strip()
-    if not label:
-        return "미제공", "–", "muted"
-    normalized = "".join(char for char in label.casefold() if char.isalnum())
-    symbol, color = ALERT_TYPE_ICONS.get(normalized, ("◆", "purple"))
-    return label, symbol, color
+    """표시 유형, 의미에 맞는 아이콘, 색 계열을 반환한다."""
+    label = model_typology(alert)
+    if label is None:
+        return "미제공", "remove", "muted"
+    normalized = "".join(
+        char for char in normalize("NFKC", label).casefold() if char.isalnum()
+    )
+    icon, tone = TYPE_VISUALS.get(normalized, ("category", "muted"))
+    return label, icon, tone
+
+
+def type_icon_html(label, symbol, tone):
+    accessible = escape(f"탐지 유형: {label}")
+    return (
+        f'<span class="typology-icon typology-tone-{tone}" role="img" '
+        f'aria-label="{accessible}" title="{accessible}">'
+        f'<span class="typology-symbol" aria-hidden="true">{symbol}</span></span>'
+    )
+
+
+def typology_counts(alerts):
+    counts = Counter(model_typology(alert) for alert in alerts)
+    missing = counts.pop(None, 0)
+    counts = sorted(counts.items(), key=lambda item: (-item[1], item[0].casefold(), item[0]))
+    return counts, missing
+
+
+def _summary_rows(counts, total):
+    rows = []
+    for label, count in counts:
+        display, _, tone = alert_typology({"predicted_typology": label})
+        rows.append(
+            f'<div class="typology-summary-row typology-tone-{tone}" role="listitem">'
+            f'<span class="typology-summary-label" title="{escape(display)}">{escape(display)}</span>'
+            f'<b>{count:,}건</b>'
+            f'<span class="typology-summary-track" aria-hidden="true">'
+            f'<i style="width:{count / total:.1%}"></i></span></div>'
+        )
+    return '<div class="typology-summary" role="list">' + "".join(rows) + "</div>"
+
+
+def typology_summary(alerts, failed=False):
+    """선택 기간에 받은 경보의 모델 유형별 건수를 표시한다."""
+    if failed:
+        st.caption("탐지 유형 데이터를 불러오지 못했습니다.")
+        return
+    if not alerts:
+        st.caption("선택한 기간에 탐지된 거래가 없습니다.")
+        return
+
+    counts, missing = typology_counts(alerts)
+    shown, remaining = counts[:5], counts[5:]
+    if missing:
+        shown.append((None, missing))
+    st.html(_summary_rows(shown, len(alerts)))
+    if remaining:
+        with st.expander(f"나머지 유형 {len(remaining):,}개"):
+            st.html(_summary_rows(remaining, len(alerts)))
 
 
 @st.fragment
@@ -332,70 +410,79 @@ def alert_list(alerts, displayed_tx):
     if st.session_state["graph_tx"] != displayed_tx:
         st.rerun()
 
-    with st.container(key="alert_sort_controls", horizontal=True, vertical_alignment="center"):
-        option = st.selectbox("탐지 내역 정렬", list(ALERT_SORT_OPTIONS), width=260,
-                              key="alert_sort", on_change=set_alert_page, args=(1,))
-        if ALERT_SORT_OPTIONS[option][0] == "amount":
-            st.caption("통화별 원금액으로 정렬합니다.")
-    ordered = sort_alerts(alerts, option)
+    order = st.session_state.get("alert_sort_order", ("fraud_score", True))
+    ordered = sort_alerts(alerts, *order)
     page_count = (len(ordered) + ALERTS_PER_PAGE - 1) // ALERTS_PER_PAGE
     page = min(st.session_state.get("alert_page", 1), page_count)
     offset = (page - 1) * ALERTS_PER_PAGE
-    widths = [0.45, 0.36, 1.4, 2.15, 1.1, 1.55, 1.35, 0.85, 1.05]
-    headers = ["", "", "탐지 계좌", "거래 ID", "거래 일시 (UTC)", "거래 금액", "탐지 유형", "위험도", "조치"]
     ready = report_ready()
     if not ready:
         st.caption("보고서 다운로드에는 서버의 OpenAI API 키가 필요합니다.")
 
-    with st.container(key="alert_scroll"):
-        with st.container(key="alert_grid"):
-            with st.container(key="alert_columns"):
-                for col, title in zip(st.columns(widths, gap=None), headers):
-                    if title:
-                        col.caption(title)
-            for a in ordered[offset:offset + ALERTS_PER_PAGE]:
-                tx = a["transaction_id"]
-                row = st.container(key=("alert_row_selected_" if tx == displayed_tx else "alert_row_") + tx)
-                icon, pick, who, tx_col, when, money, kind, badge, action = row.columns(
-                    widths, gap=None, vertical_alignment="center"
-                )
-                label, symbol, color = alert_typology(a)
-                tooltip = f"탐지 유형: {escape(label)}"
-                icon.markdown(f'<span class="alert-type-icon alert-type-icon--{color}" '
-                              f'role="img" aria-label="{tooltip}" title="{tooltip}">{symbol}</span>',
-                              unsafe_allow_html=True)
-                # 화면에서 사라진 체크박스도 다시 표시할 때 선택한 거래와 일치시킨다.
-                pick_key = "pick_" + tx
-                selected = tx == st.session_state["graph_tx"]
-                if st.session_state.get(pick_key, False) != selected:
-                    st.session_state[pick_key] = selected
-                pick.checkbox(f"{tx} 선택", key=pick_key, label_visibility="collapsed",
-                              on_change=select_row, args=(tx,))
-                sender = escape(account_label(str(a["sender_account"])))
-                receiver = escape(account_label(str(a["receiver_account"])))
-                who.markdown(f'<div class="alert-account"><b>{sender}</b><small>수취 {receiver}</small></div>',
-                             unsafe_allow_html=True)
-                tx_col.markdown(f'<span class="transaction-id">{escape(tx)}</span>', unsafe_allow_html=True)
-                stamp = alert_stamp(a)
-                if pd.isna(stamp):
-                    when.text("미제공")
-                else:
-                    when.markdown(f'<time class="alert-time" datetime="{stamp.isoformat()}">'
-                                  f'{stamp:%Y.%m.%d}<small>{stamp:%H:%M:%S}</small></time>',
-                                  unsafe_allow_html=True)
-                amount = decimal_value(a.get("amount"))
-                amount_text = f"{amount:,} {a.get('currency') or ''}".rstrip() if amount is not None else "미제공"
-                money.markdown(f'<span class="alert-amount">{escape(amount_text)}</span>', unsafe_allow_html=True)
-                kind.text(label)
-                score = a["fraud_score"]
-                risk, ink, fill = risk_style(score)
-                score_title = f"이상 점수 {score:.4f}" if score is not None else "이상 점수 미제공"
-                badge.markdown(f'<span class="alert-risk" title="{score_title}" style="background:{fill};color:{ink}">'
-                               f'{risk}</span>', unsafe_allow_html=True)
-                action.download_button("보고서", data=partial(download_html, a),
-                                       file_name=f"STR_{tx}.html", mime="text/html",
-                                       key="download_" + tx, disabled=not ready, on_click="ignore")
+    with st.container(key="alert_grid"):
+        with st.container(key="alert_columns"):
+            who, pick, tx_col, when, money, kind, badge, action = st.columns(
+                ALERT_COLUMNS, gap=None, vertical_alignment="center",
+            )
+            for column, label in ((who, "탐지 계좌"), (pick, ""), (tx_col, "거래 ID"),
+                                  (kind, "탐지 유형"), (action, "보고서")):
+                column.html(f'<div class="alert-column-title">{label}</div>')
+            alert_sort_header(when, "timestamp", order)
+            alert_sort_header(money, "amount", order)
+            alert_sort_header(badge, "fraud_score", order)
+        for alert in ordered[offset:offset + ALERTS_PER_PAGE]:
+            render_alert_row(alert, displayed_tx, ready)
     alert_pager(page, page_count, len(ordered))
+
+
+def render_alert_row(alert, displayed_tx, ready):
+    tx = alert["transaction_id"]
+    selected = tx == displayed_tx
+    row = st.container(key="alert_row_" + tx)
+    who, pick, tx_col, when, money, kind, badge, action = row.columns(
+        ALERT_COLUMNS, gap=None, vertical_alignment="center",
+    )
+    label, symbol, tone = alert_typology(alert)
+    icon = type_icon_html(label, symbol, tone)
+    sender = escape(account_label(str(alert["sender_account"])))
+    receiver = escape(account_label(str(alert["receiver_account"])))
+    who.html(f'<div class="alert-account">{icon}<div><b>{sender}</b>'
+             f'<small>수취 {receiver}</small></div></div>')
+    tx_col.html(f'<span class="transaction-id">{escape(tx)}</span>')
+
+    # 페이지나 정렬이 바뀌어도 체크 상태는 거래 ID와 일치해야 한다.
+    pick_key = "pick_" + tx
+    if st.session_state.get(pick_key, False) != selected:
+        st.session_state[pick_key] = selected
+    pick.checkbox(f"{tx} 선택", key=pick_key, label_visibility="collapsed",
+                  on_change=select_row, args=(tx,))
+
+    stamp = alert_stamp(alert)
+    if pd.isna(stamp):
+        when.html('<span class="cell-muted">미제공</span>')
+    else:
+        when.html(f'<time class="alert-time" datetime="{stamp.isoformat()}">'
+                  f'{stamp:%Y.%m.%d}<small>{stamp:%H:%M:%S}</small></time>')
+    amount = decimal_value(alert.get("amount"))
+    currency = escape(str(alert.get("currency") or ""))
+    if amount is None:
+        money.html('<span class="cell-muted">미제공</span>')
+    else:
+        money.html(f'<span class="alert-amount">{amount:,}<small>{currency}</small></span>')
+    kind.html(f'<span class="alert-type-pill typology-tone-{tone}">{escape(label)}</span>')
+
+    score = alert["fraud_score"]
+    if score is None:
+        badge.html('<span class="cell-muted">미제공</span>')
+    else:
+        risk, ink, fill = risk_style(score)
+        badge.html(f'<div class="alert-score" style="--score-ink:{ink};--score-fill:{fill}" '
+                   f'title="{risk} · 모델 점수 {score:.4f}">'
+                   f'<meter min="0" max="1" value="{score}" aria-label="{risk} 모델 점수"></meter>'
+                   f'<span>{score:.3f}</span></div>')
+    action.download_button("보고서", data=partial(download_html, alert),
+                           file_name=f"STR_{tx}.html", mime="text/html", icon=":material/download:",
+                           key="download_" + tx, disabled=not ready, on_click="ignore", type="tertiary")
 
 
 def main():
@@ -417,15 +504,17 @@ def main():
     """)
     try:
         first, last, total_accounts = load_overview()
-        with st.container(horizontal=True, horizontal_alignment="distribute",
-                          vertical_alignment="bottom", key="period_controls"):
+        with st.container(horizontal=True, vertical_alignment="center", key="period_controls"):
+            preset_controls = st.container(horizontal=True, width="content", gap=None, key="date_presets")
             dates = st.date_input("분석 기간 (UTC)", width=285, key="period_range",
                                   value=(max(first, last.replace(day=1)), last),
-                                  min_value=first, max_value=last, format="YYYY-MM-DD")
+                                  min_value=first, max_value=last, format="YYYY-MM-DD",
+                                  label_visibility="collapsed")
+            st.caption("UTC")
             presets = [("최근 7일", max(first, last - timedelta(days=6))),
                        ("최근 30일", max(first, last - timedelta(days=29))),
                        ("전체 기간", first)]
-            with st.container(horizontal=True, width="content", gap=None, key="date_presets"):
+            with preset_controls:
                 # 데이터가 짧아 여러 단축 기간이 일치하면 전체 기간을 강조한다.
                 active_preset = next((label for label, since in reversed(presets)
                                       if dates == (since, last)), None)
@@ -471,8 +560,8 @@ def main():
         trend(start, end, daily, alerts)
 
     with risk.container(border=True, key="risk_panel"):
-        st.html('<div class="panel-heading"><h2>경보 위험도 분포</h2></div>')
-        risk_summary(alerts, api_error)
+        st.html('<div class="panel-heading"><h2>탐지 유형별 경보</h2></div>')
+        typology_summary(alerts, api_error)
 
     selected_tx = None
     with st.container(key="investigation"):
@@ -494,8 +583,11 @@ def main():
 
     with graph_col, st.container(border=True, key="graph_panel"):
         st.subheader("선택 거래 관계망", anchor="flow-graph")
-        st.caption("연결 계좌 간 거래 네트워크를 시각화합니다.")
         if selected_tx is not None:
+            selected_alert = next(a for a in alerts if a["transaction_id"] == selected_tx)
+            label, symbol, tone = alert_typology(selected_alert)
+            st.html(f'<div class="graph-type">{type_icon_html(label, symbol, tone)}'
+                    f'<span>탐지 유형 <strong>{escape(label)}</strong></span></div>')
             try:
                 with st.spinner("관계망을 불러오는 중…"):
                     graph = load_graph(selected_tx)
