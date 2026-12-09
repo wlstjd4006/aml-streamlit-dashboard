@@ -1,10 +1,12 @@
 """이상거래 대시보드: 기간 요약 → 탐지 목록 → 관계망 → STR 초안."""
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal, InvalidOperation
 from datetime import timedelta
 from functools import partial
 from html import escape
 from pathlib import Path
+from time import monotonic
 from unicodedata import normalize
 import json
 
@@ -35,7 +37,22 @@ st.html(Path(__file__).with_name("dashboard.css"))
 load_overview = st.cache_data(ttl=3600)(overview)
 load_stats = st.cache_data(ttl=300)(period_stats)
 load_alerts = st.cache_data(ttl=300, show_spinner=False)(get_alerts)
-load_graph = st.cache_data(ttl=120, show_spinner=False)(get_graph)
+
+
+@st.cache_resource
+def graph_executor():
+    return ThreadPoolExecutor(max_workers=6, thread_name_prefix="fraudgt-graph")
+
+
+def fetch_graph(tx):
+    # 이 함수는 백그라운드 스레드에서 실행되므로 Streamlit 상태에 접근하지 않는다.
+    return get_graph(tx), monotonic() + 120
+
+
+def reusable_graph(request, now):
+    if not request.done():
+        return True
+    return not request.cancelled() and request.exception() is None and request.result()[1] > now
 
 
 def metric(column, title, value, note, samples=(), alert=False):
@@ -215,6 +232,26 @@ def download_html(alert):
 
 def select_row(tx):
     st.session_state["graph_tx"] = tx
+    requests = st.session_state.setdefault("graph_requests", {})
+    now = monotonic()
+    for other, request in list(requests.items()):
+        if other != tx and (request.cancel() or not reusable_graph(request, now)):
+            del requests[other]
+    # 이미 실행 중인 조회나 최근 성공 결과를 재사용한다.
+    current = requests.get(tx)
+    if current is None or not reusable_graph(current, now):
+        requests[tx] = graph_executor().submit(fetch_graph, tx)
+    completed = [other for other, request in requests.items() if other != tx and request.done()]
+    for other in completed[:-12]:
+        del requests[other]
+
+
+def clear_graph_selection():
+    st.session_state["graph_tx"] = None
+    requests = st.session_state.get("graph_requests", {})
+    for tx, request in list(requests.items()):
+        if request.cancel():
+            del requests[tx]
 
 
 def set_alert_page(page):
@@ -401,11 +438,8 @@ def typology_summary(alerts, failed=False):
 
 
 @st.fragment
-def alert_list(alerts, displayed_tx):
-    # 목록 밖의 관계망도 갱신해야 할 때만 대시보드를 다시 실행한다.
-    if st.session_state["graph_tx"] != displayed_tx:
-        st.rerun()
-
+def alert_list(alerts):
+    displayed_tx = st.session_state.get("graph_tx")
     order = st.session_state.get("alert_sort_order", ("fraud_score", True))
     ordered = sort_alerts(alerts, *order)
     page_count = (len(ordered) + ALERTS_PER_PAGE - 1) // ALERTS_PER_PAGE
@@ -478,23 +512,103 @@ def render_alert_row(alert, displayed_tx, ready):
                            key="download_" + tx, disabled=not ready, on_click="ignore", type="tertiary")
 
 
+@st.fragment(run_every=0.35)
+def update_graph_panel(body, alerts, by_id):
+    tx = st.session_state.get("graph_tx")
+    selected = by_id.get(tx)
+    request = st.session_state.get("graph_requests", {}).get(tx)
+    if selected is not None and request is None:
+        select_row(tx)
+        request = st.session_state["graph_requests"][tx]
+
+    done = request is not None and request.done()
+    error = request.exception() if done else None
+    view = (tx, request, done)
+    # 폴링 중에는 현재 거래의 상태가 바뀐 경우에만 iframe을 교체한다.
+    if st.session_state.get("graph_panel_view") != view:
+        with body.container():
+            if selected is None:
+                st.html('<div class="network-empty">탐지 내역의 거래 행을 누르면 계좌 관계망이 표시됩니다.</div>')
+            else:
+                label, symbol, tone = alert_typology(selected)
+                st.html(f'<div class="graph-type">{type_icon_html(label, symbol, tone)}'
+                        f'<span>탐지 유형 <strong>{escape(label)}</strong>'
+                        f'<small class="graph-transaction">{escape(tx)}</small></span></div>')
+                if not done:
+                    st.html('<div class="network-loading" role="status">'
+                            '<span class="network-loading-mark" aria-hidden="true"></span>'
+                            '<span>관계망을 불러오는 중…</span></div>')
+                elif error is not None:
+                    st.warning(str(error))
+                else:
+                    data = request.result()[0]["graph"]
+                    show_network(data["nodes"], data["edges"], alerts)
+                    stats = [(len(data["nodes"]), "연결 계좌 수"),
+                             (len(data["edges"]), "송금 거래 수")]
+                    st.html('<div class="network-stats">' + "".join(
+                        f"<div><b>{n:,}</b><small>{name}</small></div>" for n, name in stats
+                    ) + "</div>")
+        st.session_state["graph_panel_view"] = view
+    if error is not None:
+        st.button("관계망 다시 조회", key="retry_graph", on_click=select_row, args=(tx,))
+
+
 def main():
     st.html("""
-        <nav class="fg-nav" aria-label="대시보드 내비게이션">
-          <a class="fg-brand" href="#overview" target="_self">
-            <span class="fg-mark" aria-hidden="true">F</span>FraudGT
+        <nav class="fg-nav" data-fraudgt-navigation aria-label="대시보드 내비게이션">
+          <a class="fg-mark" href="#overview" target="_self" aria-label="FraudGT 거래 개요">
+            <span aria-hidden="true"></span><span aria-hidden="true"></span><span aria-hidden="true"></span>
           </a>
           <div class="fg-nav-links">
-            <a href="#overview" target="_self">거래 개요</a>
-            <a href="#alert-list" target="_self">탐지 내역</a>
-            <a href="#flow-graph" target="_self">거래 관계망</a>
+            <a class="fg-tab-overview" href="#overview" target="_self" aria-current="location">
+              <span class="fg-symbol" aria-hidden="true">insights</span>거래 개요
+            </a>
+            <a class="fg-tab-alerts" href="#alert-list" target="_self">
+              <span class="fg-symbol" aria-hidden="true">groups</span>탐지 내역
+            </a>
+            <a class="fg-tab-graph" href="#flow-graph" target="_self">
+              <span class="fg-symbol" aria-hidden="true">filter_alt</span>거래 관계망
+            </a>
           </div>
         </nav>
         <header class="fg-heading">
-          <h1 id="overview">이상거래 모니터링</h1>
-          <p>기간별 거래 활동과 탐지 경보를 확인합니다.</p>
+          <h1 id="overview"><span class="fg-symbol" aria-hidden="true">insights</span>이상거래 모니터링</h1>
+          <p>기간별 거래 활동 · 이상거래 탐지 · UTC</p>
         </header>
-    """)
+        <script>
+          (() => {
+            const source = document.querySelector("[data-fraudgt-navigation]");
+            if (!source) return;
+            // Put the navigation above the app's clipped scroll area, next to Streamlit's toolbar.
+            const nav = source.cloneNode(true);
+            nav.removeAttribute("data-fraudgt-navigation");
+            nav.removeAttribute("hidden");
+            nav.id = "fraudgt-navigation";
+            const previous = document.getElementById(nav.id);
+            if (previous) previous.replaceWith(nav);
+            else document.body.append(nav);
+            source.hidden = true;
+            const tabs = [...nav.querySelectorAll(".fg-nav-links a")];
+            function markCurrent(hash) {
+              const current = tabs.find(tab => tab.hash === hash) || tabs[0];
+              tabs.forEach(tab => {
+                if (tab === current) tab.setAttribute("aria-current", "location");
+                else tab.removeAttribute("aria-current");
+              });
+            }
+            markCurrent(window.location.hash);
+            window.fraudgtNavigation?.abort();
+            const events = new AbortController();
+            window.fraudgtNavigation = events;
+            nav.addEventListener("click", event => {
+              const link = event.target.closest("a");
+              if (link) markCurrent(link.hash);
+            }, { signal: events.signal });
+            window.addEventListener("hashchange", () => markCurrent(window.location.hash), { signal: events.signal });
+            window.addEventListener("popstate", () => markCurrent(window.location.hash), { signal: events.signal });
+          })();
+        </script>
+    """, unsafe_allow_javascript=True)
     try:
         first, last, total_accounts = load_overview()
         with st.container(horizontal=True, vertical_alignment="center", key="period_controls"):
@@ -556,7 +670,6 @@ def main():
         st.html('<div class="panel-heading"><h2>탐지 유형별 경보</h2></div>')
         typology_summary(alerts, api_error)
 
-    selected_tx = None
     with st.container(key="investigation"):
         list_col, graph_col = st.columns([2.65, 1])
     with list_col, st.container(border=True, key="alert_panel"):
@@ -565,37 +678,21 @@ def main():
             scope = (start, end, frozenset(a["transaction_id"] for a in alerts))
             if st.session_state.get("table_scope") != scope:
                 st.session_state["table_scope"] = scope
-                st.session_state["graph_tx"] = None
+                clear_graph_selection()
                 st.session_state["alert_page"] = 1
-            selected_tx = st.session_state["graph_tx"]
-            alert_list(alerts, selected_tx)
+            alert_list(alerts)
         else:
             st.session_state.pop("table_scope", None)
-            st.session_state.pop("graph_tx", None)
+            clear_graph_selection()
             st.info("경보 조회에 실패했습니다." if api_error else "선택 기간에 탐지된 거래가 없습니다.")
 
     with graph_col, st.container(border=True, key="graph_panel"):
         st.subheader("선택 거래 관계망", anchor="flow-graph")
-        if selected_tx is not None:
-            selected_alert = next(a for a in alerts if a["transaction_id"] == selected_tx)
-            label, symbol, tone = alert_typology(selected_alert)
-            st.html(f'<div class="graph-type">{type_icon_html(label, symbol, tone)}'
-                    f'<span>탐지 유형 <strong>{escape(label)}</strong></span></div>')
-            try:
-                with st.spinner("관계망을 불러오는 중…"):
-                    graph = load_graph(selected_tx)
-                data = graph["graph"]
-                show_network(data["nodes"], data["edges"], alerts)
-                stats = [(len(data["nodes"]), "연결 계좌 수"),
-                         (len(data["edges"]), "송금 거래 수")]
-                st.markdown('<div class="network-stats">' + "".join(
-                    f"<div><b>{n:,}</b><small>{label}</small></div>" for n, label in stats
-                ) + "</div>", unsafe_allow_html=True)
-            except (ValueError, RuntimeError) as exc:
-                st.warning(str(exc))
-                st.button("관계망 다시 조회", key="retry_graph")
+        if alerts:
+            st.session_state.pop("graph_panel_view", None)
+            update_graph_panel(st.empty(), alerts, {a["transaction_id"]: a for a in alerts})
         else:
-            st.html('<div class="network-empty">탐지 내역의 거래 행을 누르면 계좌 관계망이 표시됩니다.</div>')
+            st.html('<div class="network-empty">계좌 관계망을 표시할 거래가 없습니다.</div>')
 
 
 main()
