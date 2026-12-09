@@ -1,4 +1,4 @@
-"""Results API는 경보를, Explanation API는 관계망의 거래 ID를 제공합니다."""
+"""Results API에서 경보와 XAI 설명을 가져와 원장의 거래 상세를 연결합니다."""
 import os
 import re
 import time
@@ -14,19 +14,10 @@ from subgraph import build_subgraph
 RESULTS_URL = os.getenv(
     "FRAUDGT_RESULTS_URL", "https://fraudgt-results-api.onrender.com"
 ).rstrip("/")
-EXPLANATION_URL = os.getenv(
-    "FRAUDGT_EXPLANATION_URL", "https://fraudgt-explanation-api.onrender.com"
-).rstrip("/")
-
 PAGE_SIZE = 100
 MAX_PAGES = 100
 PAGE_WORKERS = 4
 
-# API 버전 이름 매핑
-MODEL_VERSION_MAP = {
-    "fraudgt-two-head-fbeb06e2-825a38b0d255": "fraudgt-two-head-v1",
-    "44d2807db0dcd5b12684fd9390f385e25324804ff49144627122dad21d25672a": "fraudgt-two-head-v1",
-}
 
 def _id(transaction_id: str) -> str:
     if not isinstance(transaction_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,160}", transaction_id):
@@ -34,10 +25,10 @@ def _id(transaction_id: str) -> str:
     return quote(transaction_id, safe="")
 
 
-def _request(method: str, base_url: str, path: str, *, params=None, body=None, allow_404=False):
+def _request(method: str, path: str, *, params=None, body=None, allow_404=False):
     try:
         response = requests.request(
-            method, base_url + path, params=params, json=body,
+            method, RESULTS_URL + path, params=params, json=body,
             timeout=(10, 75), headers={"Accept": "application/json"},
         )
         if allow_404 and response.status_code == 404:
@@ -71,7 +62,7 @@ def get_alerts(start_day: date, end_day: date) -> list[dict]:
     }
 
     def fetch_page(page):
-        data = _request("GET", RESULTS_URL, "/api/alerts", params={**params, "page": page})
+        data = _request("GET", "/api/alerts", params={**params, "page": page})
         batch = data.get("alerts")
         if not isinstance(batch, list):
             raise RuntimeError("Results API의 alerts가 배열이 아닙니다.")
@@ -120,13 +111,13 @@ def get_alerts(start_day: date, end_day: date) -> list[dict]:
 
 def get_transaction(transaction_id: str) -> dict | None:
     """저장된 유형 후보의 상세 조회. 404면 None, 오류는 예외 발생."""
-    return _request("GET", RESULTS_URL, f"/api/alerts/{_id(transaction_id)}", allow_404=True)
+    return _request("GET", f"/api/alerts/{_id(transaction_id)}", allow_404=True)
 
 
 def get_explanation(transaction_id: str, model_version: str) -> dict:
-    """XAI의 not_requested / pending / completed / failed 확인."""
+    """Results API에서 해당 경보 버전의 설명 상태를 조회합니다."""
     return _request(
-        "GET", EXPLANATION_URL, f"/api/alerts/{_id(transaction_id)}/explanation",
+        "GET", f"/api/alerts/{_id(transaction_id)}/explanation",
         params={"model_version": model_version},
     )
 
@@ -134,31 +125,34 @@ def get_explanation(transaction_id: str, model_version: str) -> dict:
 def request_explanation(transaction_id: str, model_version: str) -> dict:
     """아직 설명 결과가 없는 경우에만 작업 요청."""
     return _request(
-        "POST", EXPLANATION_URL, f"/api/alerts/{_id(transaction_id)}/explanation",
+        "POST", f"/api/alerts/{_id(transaction_id)}/explanation",
         body={"model_version": model_version},
     )
 
 
 def _wait_for_explanation(transaction_id: str, model_version: str) -> dict:
-    """기존 UI에 새 버튼을 추가하지 않기 위해 내부에서 요청/조회 처리."""
+    """요청 기록이 없으면 작업을 시작하고, 진행 중이면 잠시 상태를 확인합니다."""
     result = get_explanation(transaction_id, model_version)
     if result.get("status") == "not_requested":
         request_explanation(transaction_id, model_version)
         result = get_explanation(transaction_id, model_version)
 
     for wait_seconds in (1, 2, 3):
-        if result.get("status") != "pending":
+        if result.get("status") not in ("not_requested", "pending"):
             break
         time.sleep(wait_seconds)
         result = get_explanation(transaction_id, model_version)
 
     status = result.get("status")
-    if status == "pending":
-        raise RuntimeError("XAI 설명 작업 진행 중입니다. 잠시 뒤 다른 거래를 선택했다가 다시 선택해 주세요.")
+    if status in ("not_requested", "pending"):
+        raise RuntimeError("XAI 설명 작업이 진행 중입니다. 잠시 뒤 다시 조회해 주세요.")
     if status == "failed":
         raise RuntimeError("XAI 설명 작업이 실패했습니다. API 서버 상태를 확인해 주세요.")
     if status != "completed":
         raise RuntimeError(f"알 수 없는 XAI 상태: {status!r}")
+    # 최상위 설명 버전은 경보 버전과 일치해야 한다.
+    if result.get("transaction_id") != transaction_id or result.get("model_version") != model_version:
+        raise RuntimeError("XAI 설명의 거래 ID 또는 모델 버전이 선택한 경보와 일치하지 않습니다.")
     return result
 
 
@@ -175,15 +169,8 @@ def get_graph(transaction_id: str) -> dict:
     if not isinstance(results_version, str) or not results_version:
         raise RuntimeError("Results API에서 모델 버전을 받지 못했습니다.")
 
-    # Results 버전 → Explanation 버전 변환
-    explanation_version = MODEL_VERSION_MAP.get(results_version)
-
-    if explanation_version is None:
-        raise RuntimeError(
-            f"Explanation API에 매핑되지 않은 모델 버전입니다: {results_version}"
-        )
-
-    explanation = _wait_for_explanation(transaction_id, explanation_version)
+    # 통합 경로는 경보 상세의 모델 버전을 사용한다.
+    explanation = _wait_for_explanation(transaction_id, results_version)
 
     snapshot = explanation.get("graph_snapshot")
     if not isinstance(snapshot, dict) or not isinstance(snapshot.get("edge_transaction_ids"), list):
@@ -198,4 +185,3 @@ def get_graph(transaction_id: str) -> dict:
         raise RuntimeError("관계도를 그릴 거래 상세 정보를 확보하지 못했습니다.")
     graph["explanation"] = explanation
     return graph
-

@@ -17,11 +17,9 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
-from api import MODEL_VERSION_MAP
-
 
 def report_explanation(alert: dict, graph_response: dict) -> dict | None:
-    """설명 API의 응답에서 보고서에 필요한 메타데이터와 거래별 중요도를 가져온다."""
+    """Results API의 설명 응답에서 보고서용 메타데이터와 거래별 중요도를 가져온다."""
     raw = graph_response.get("explanation")
     if raw is None:
         return None
@@ -32,7 +30,7 @@ def report_explanation(alert: dict, graph_response: dict) -> dict | None:
 
     model_version = alert["model_version"]
     xai_version = raw["model_version"]
-    if not xai_version or xai_version not in (model_version, MODEL_VERSION_MAP.get(model_version)):
+    if not xai_version or xai_version != model_version:
         raise ValueError("XAI 설명과 탐지 결과의 모델 버전이 일치하지 않습니다.")
 
     # 원장에 없어 그래프에서 빠진 거래는 중요도 표에서도 제외한다.
@@ -41,7 +39,6 @@ def report_explanation(alert: dict, graph_response: dict) -> dict | None:
         "status": raw["status"],
         "explanation_id": raw["explanation_id"],
         "method": raw["method"],
-        # 확인한 버전 별칭은 보고서의 탐지 모델 표기로 통일한다.
         "model_version": model_version,
         "edge_importance": [
             {"transaction_id": item["transaction_id"], "importance": item["importance"]}
