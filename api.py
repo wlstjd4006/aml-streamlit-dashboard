@@ -22,9 +22,10 @@ PAGE_SIZE = 100
 MAX_PAGES = 100
 PAGE_WORKERS = 4
 
-# 동일한 모델을 사용하는 두 API의 버전 이름 매핑
+# API 버전 이름 매핑
 MODEL_VERSION_MAP = {
-    "fraudgt-two-head-fbeb06e2-825a38b0d255": "fraudgt-two-head-v1"
+    "fraudgt-two-head-fbeb06e2-825a38b0d255": "fraudgt-two-head-v1",
+    "44d2807db0dcd5b12684fd9390f385e25324804ff49144627122dad21d25672a": "fraudgt-two-head-v1",
 }
 
 def _id(transaction_id: str) -> str:
