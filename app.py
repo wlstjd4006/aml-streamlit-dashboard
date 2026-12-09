@@ -1,6 +1,7 @@
 """이상거래 대시보드: 기간 요약 → 탐지 목록 → 관계망 → STR 초안."""
 from collections import Counter
 from decimal import Decimal
+from datetime import timedelta
 from functools import partial
 from html import escape
 import json
@@ -28,22 +29,27 @@ EDGE_STYLES = {
 st.set_page_config(page_title="이상거래 탐지 대시보드", layout="wide")
 st.markdown("""
 <style>
-.stApp {background:#f6f7fb; color:#192337}
-.block-container {max-width:1440px; padding-top:2.2rem}
-/* 기능별 패널은 흰색, 패널 바깥은 기존의 연한 회색 */
-.st-key-trend_panel,
-.st-key-graph_panel,
-.st-key-alert_panel,
-.st-key-report_panel {
-    background-color: #ffffff;
-    border-color: #e2e6ee;
-    border-radius: 12px;
-}
-.kpi {background:#fff; border:1px solid #e2e6ee; border-radius:12px; padding:18px 20px}
-.kpi small,.kpi span {color:#526078}
-.kpi strong {display:block; font-size:1.9rem; line-height:1.45; color:#172236}
-.kpi span {font-size:.78rem}
-.st-key-trend_panel { margin-top: 16px; }
+.stApp{background:white;color:#1e2030}
+.block-container{max-width:1460px;padding-top:3.75rem;padding-bottom:4rem}
+.fg-nav{display:flex;align-items:center;gap:6px;padding:0 0 16px;border-bottom:1px solid #e6e6ef;margin-bottom:12px;flex-wrap:wrap}
+.fg-brand{display:flex;align-items:center;gap:9px;font-weight:750;margin-right:18px}
+.fg-mark{background:#5952d9;color:white;display:grid;place-items:center;border-radius:9px;width:32px;height:32px;font:700 18px sans-serif}
+.fg-nav a{color:#44465a;text-decoration:none!important;font-size:14px;padding:5px 12px;border-radius:7px}
+.fg-nav a:hover,.fg-nav a:focus{background:#eeedff;color:#483eb7}
+.fg-title{font-size:clamp(27px,3vw,38px)!important;letter-spacing:-.055em;padding:0!important}
+.fg-sub{color:#606274;font-size:14px;margin:.3rem 0 .7rem}
+.kpi,.st-key-trend_panel,.st-key-alert_panel,.st-key-graph_panel,.st-key-risk_panel{background:white;border:1px solid #dedfeb;border-radius:12px}
+.kpi{min-height:132px;padding:18px 20px 14px;display:flex;flex-direction:column;gap:3px}
+.kpi small{color:#3f4254;font-weight:650}.kpi strong{font-size:clamp(24px,2.4vw,35px);line-height:1.3;letter-spacing:-.045em;font-variant-numeric:tabular-nums}
+.kpi span{font-size:12px;color:#636678}.kpi .mini{height:16px;display:flex;align-items:end;gap:2px;margin-top:3px}
+.mini i{background:#8e88e5;flex:1}.mini.alert i{background:#cf7180}
+.distribution{padding:4px 2px}.distribution h3{font-size:16px;margin:0 0 18px;padding:0}
+.distbar{display:flex;height:13px;background:#efeff5;border-radius:5px;overflow:hidden;margin:12px 0 16px}
+.distrow{display:flex;align-items:center;gap:8px;padding:6px 0;font-size:13px;color:#424457}.distrow b{margin-left:auto}
+.dot{width:8px;height:8px;border-radius:50%}.distnote{color:#6b6c7d;font-size:12px}
+.st-key-alert_panel [data-testid="stText"]{font-family:inherit;font-size:.82rem}
+.st-key-alert_panel small{color:#66697e}
+@media(max-width:680px){.block-container{padding-left:1rem;padding-right:1rem}.kpi{min-height:95px}.fg-nav{gap:0}.fg-brand{margin-right:4px}}
 .network-stats{display:grid;grid-template-columns:repeat(3,1fr);margin:4px 0 10px}
 .network-stats div{padding-left:10px;border-left:1px solid #e7eaf0}.network-stats div:first-child{padding:0;border:0}
 .network-stats b,.network-stats small{display:block}.network-stats small{color:#66748a;font-size:11px}
@@ -62,16 +68,30 @@ load_alerts = st.cache_data(ttl=300, show_spinner=False)(get_alerts)
 load_graph = st.cache_data(ttl=120, show_spinner=False)(get_graph)
 
 
-def metric(column, title, value, note, color=None):
+def metric(column, title, value, note, samples=(), alert=False):
     number = "—" if value is None else f"{value:,}"
-    style = f' style="color: {color};"' if color else ""
+    bars = ""
+    if samples:
+        peak = max(samples) or 1
+        marks = "".join(f'<i style="height:{n/peak:.1%}"></i>' for n in samples)
+        bars = f'<div class="mini {"alert" if alert else ""}" aria-hidden="true">{marks}</div>'
+    column.markdown(f'<div class="kpi"><small>{escape(title)}</small><strong>{number}</strong>'
+                    f'<span>{escape(note)}</span>{bars}</div>', unsafe_allow_html=True)
 
-    column.markdown(
-        f'<div class="kpi"><small>{title}</small>'
-        f'<strong{style}>{number}</strong>'
-        f'<span>{escape(note)}</span></div>',
-        unsafe_allow_html=True
-    )
+
+def risk_summary(alerts, failed):
+    if failed:
+        st.caption("경보 데이터를 불러올 수 없습니다.")
+        return
+    high = sum(a["fraud_score"] >= .90 for a in alerts)
+    rows = [("고위험", high, "#c55269"), ("중위험", len(alerts)-high, "#c48c49")]
+    bands = "".join(f'<i style="background:{color};flex:{n}"></i>' for _, n, color in rows if n)
+    labels = "".join(f'<div class="distrow"><i class="dot" style="background:{c}"></i>'
+                     f'{label}<b>{n:,}건</b></div>' for label,n,c in rows)
+    st.markdown(f'<div class="distribution"><h3>경보 위험도 분포</h3>'
+                f'<div class="distnote">선택 기간 · 총 {len(alerts):,}건</div>'
+                f'<div class="distbar">{bands}</div>{labels}'
+                '<div class="distnote">고위험 기준 · 모델 점수 0.90 이상</div></div>', unsafe_allow_html=True)
 
 
 def trend(start, end, daily, alerts):
@@ -87,9 +107,12 @@ def trend(start, end, daily, alerts):
         tip.append("탐지:Q")
     base = alt.Chart(df).encode(x=alt.X("날짜:T", title=None, axis=alt.Axis(format="%m/%d")),
                                 y=alt.Y("거래:Q", title=None), tooltip=tip) #거래 건수
-    line = base.mark_line(color="#456bee", point=len(days) == 1)
+    line = base.mark_line(color="#645bd6", point=len(days) == 1)
     dots = base.transform_filter(alt.datum["탐지"] > 0).mark_circle(size=68, color="#de495c")
-    st.altair_chart((line + dots).properties(height=220), use_container_width=True)
+    area = base.mark_area(color="#746ce1", opacity=.12)
+    chart = (area + line + dots).properties(height=175).configure_view(stroke=None).configure_axis(
+        gridColor="#efeff5", domain=False, tickSize=0, labelPadding=8, labelColor="#626579")
+    st.altair_chart(chart, use_container_width=True)
 
 
 def account_label(account_id: str) -> str:
@@ -269,8 +292,8 @@ def alert_list(ordered, displayed_tx):
         amount = Decimal(str(a["amount"]))
         money.text(f"{amount:,} {a['currency']}")
         kind.text(a.get("predicted_typology") or "미제공")
-        risk, ink, _ = risk_style(a["fraud_score"])
-        badge.markdown(f'<span style="background:{ink};color:white;padding:3px 6px;border-radius:4px">'
+        risk, ink, fill = risk_style(a["fraud_score"])
+        badge.markdown(f'<span style="background:{fill};color:{ink};padding:3px 8px;border-radius:12px;font-size:.8rem;font-weight:650">'
                        f'{risk}</span>', unsafe_allow_html=True)
         action.download_button("보고서", data=partial(download_html, a),
                                file_name=f"STR_{tx}.html", mime="text/html",
@@ -279,15 +302,22 @@ def alert_list(ordered, displayed_tx):
 
 
 def main():
-    st.markdown(
-    '<h1 style="font-size: 30px;">이상거래 탐지 현황</h1>',
-    unsafe_allow_html=True
-    )
+    st.markdown('<nav class="fg-nav"><span class="fg-brand"><b class="fg-mark">F</b>FraudGT</span>'
+                '<a href="#overview" target="_self">거래 개요</a>'
+                '<a href="#alert-list" target="_self">탐지 내역</a>'
+                '<a href="#flow-graph" target="_self">거래 관계망</a></nav>'
+                '<h1 id="overview" class="fg-title">이상거래 모니터링</h1>', unsafe_allow_html=True)
     try:
         first, last, total_accounts = load_overview()
-        st.caption("거래 이상 패턴 탐지 결과를 확인하세요..")
-        dates = st.date_input("조회 기간", value=(max(first, last.replace(day=1)), last),
-                              min_value=first, max_value=last, format="YYYY-MM-DD")
+        st.markdown('<p class="fg-sub">기간별 거래 활동과 모델이 탐지한 경보를 확인합니다.</p>', unsafe_allow_html=True)
+        with st.container(horizontal=True, vertical_alignment="bottom", key="period_controls"):
+            dates = st.date_input("분석 기간 (UTC)", width=285, key="period_range",
+                                  value=(max(first, last.replace(day=1)), last),
+                                  min_value=first, max_value=last, format="YYYY-MM-DD")
+            for label, since in [("최근 7일", max(first, last - timedelta(days=6))),
+                                 ("최근 30일", max(first, last - timedelta(days=29))), ("전체 기간", first)]:
+                st.button(label, on_click=st.session_state.update,
+                          args=({"period_range": (since, last)},), help="원장 마지막 거래일 기준")
         if len(dates) != 2:
             st.info("종료일을 선택해 주세요.")
             return
@@ -300,7 +330,9 @@ def main():
     cols = st.columns(4)
     metric(cols[0], "총 계좌 수", total_accounts, "연결된 DB 전체 · 고유 계좌")
     metric(cols[1], "활성 계좌 수", active, "선택 기간 · 송금 또는 수취")
-    metric(cols[2], "거래 수", sum(daily.values()), "선택 기간")
+    days = pd.date_range(start, end)
+    metric(cols[2], "거래 수", sum(daily.values()), "선택 기간 · 일별 거래량",
+           [daily.get(d.date().isoformat(), 0) for d in days])
 
     alerts = []
     api_error = None
@@ -311,18 +343,25 @@ def main():
         api_error = str(exc)
         st.error(api_error)
 
-    metric(cols[3], "이상 탐지 건수", None if api_error else len(alerts), "선택 기간", color="red")
-    with st.container(border=True, key="trend_panel"):
-        st.subheader("거래 수 추이")
-        st.caption("파란 선은 일별 거래 수, 붉은 점은 경보 발생일입니다.")
+    counts = Counter(a["timestamp"][:10] for a in alerts)
+    metric(cols[3], "이상 탐지 건수", None if api_error else len(alerts), "선택 기간 · 일별 경보",
+           [] if api_error else [counts[d.date().isoformat()] for d in days], alert=True)
+    timeline, risk = st.columns([2.2, 1])
+    with timeline.container(border=True, key="trend_panel"):
+        st.markdown("#### 일별 거래 추이")
+        st.caption("보라색은 거래량, 붉은 점은 경보 발생일입니다.")
         trend(start, end, daily, alerts)
 
+    with risk.container(border=True, key="risk_panel"):
+        risk_summary(alerts, api_error)
+
     selected_tx = None
-    graph_col, list_col = st.columns([1, 2.45])
+    list_col = st.container()
+    graph_col = st.container()
     with list_col, st.container(border=True, key="alert_panel"):
-        st.markdown("#### 이상거래 탐지 내역")
+        st.subheader("이상거래 탐지 내역", anchor="alert-list")
         if alerts:
-            st.caption("탐지된 이상거래를 위험도별로 확인하세요")
+            st.caption("위험 점수순 · 거래를 선택하면 아래에 계좌 관계망이 표시됩니다.")
             ordered = sorted(alerts, key=lambda a: a["fraud_score"], reverse=True)
             scope = (start, end, tuple(a["transaction_id"] for a in ordered))
             if st.session_state.get("table_scope") != scope:
@@ -337,7 +376,7 @@ def main():
             st.info("경보 조회에 실패했습니다." if api_error else "선택 기간에 탐지된 거래가 없습니다.")
 
     with graph_col, st.container(border=True, key="graph_panel"):
-        st.markdown("#### 이상거래 Subgraph")
+        st.subheader("선택 거래 관계망", anchor="flow-graph")
         st.caption("연결 계좌 간 거래 네트워크를 시각화합니다.")
         if selected_tx is not None:
             try:
