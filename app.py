@@ -513,44 +513,41 @@ def render_alert_row(alert, displayed_tx, ready):
 
 
 @st.fragment(run_every=0.35)
-def update_graph_panel(body, alerts, by_id):
+def update_graph_panel(alerts, by_id):
     tx = st.session_state.get("graph_tx")
     selected = by_id.get(tx)
+    if selected is None:
+        st.html('<div class="network-empty">탐지 내역의 거래 행을 누르면 계좌 관계망이 표시됩니다.</div>')
+        return
+
     request = st.session_state.get("graph_requests", {}).get(tx)
-    if selected is not None and request is None:
+    if request is None:
         select_row(tx)
         request = st.session_state["graph_requests"][tx]
 
-    done = request is not None and request.done()
-    error = request.exception() if done else None
-    view = (tx, request, done)
-    # 폴링 중에는 현재 거래의 상태가 바뀐 경우에만 iframe을 교체한다.
-    if st.session_state.get("graph_panel_view") != view:
-        with body.container():
-            if selected is None:
-                st.html('<div class="network-empty">탐지 내역의 거래 행을 누르면 계좌 관계망이 표시됩니다.</div>')
-            else:
-                label, symbol, tone = alert_typology(selected)
-                st.html(f'<div class="graph-type">{type_icon_html(label, symbol, tone)}'
-                        f'<span>탐지 유형 <strong>{escape(label)}</strong>'
-                        f'<small class="graph-transaction">{escape(tx)}</small></span></div>')
-                if not done:
-                    st.html('<div class="network-loading" role="status">'
-                            '<span class="network-loading-mark" aria-hidden="true"></span>'
-                            '<span>관계망을 불러오는 중…</span></div>')
-                elif error is not None:
-                    st.warning(str(error))
-                else:
-                    data = request.result()[0]["graph"]
-                    show_network(data["nodes"], data["edges"], alerts)
-                    stats = [(len(data["nodes"]), "연결 계좌 수"),
-                             (len(data["edges"]), "송금 거래 수")]
-                    st.html('<div class="network-stats">' + "".join(
-                        f"<div><b>{n:,}</b><small>{name}</small></div>" for n, name in stats
-                    ) + "</div>")
-        st.session_state["graph_panel_view"] = view
+    # Streamlit은 매번 이 영역의 요소를 갱신한다. 완료된 결과도 같은 위치에 렌더링한다.
+    label, symbol, tone = alert_typology(selected)
+    st.html(f'<div class="graph-type">{type_icon_html(label, symbol, tone)}'
+            f'<span>탐지 유형 <strong>{escape(label)}</strong>'
+            f'<small class="graph-transaction">{escape(tx)}</small></span></div>')
+    if not request.done():
+        st.html('<div class="network-loading" role="status">'
+                '<span class="network-loading-mark" aria-hidden="true"></span>'
+                '<span>관계망을 불러오는 중…</span></div>')
+        return
+
+    error = request.exception()
     if error is not None:
+        st.warning(str(error))
         st.button("관계망 다시 조회", key="retry_graph", on_click=select_row, args=(tx,))
+        return
+
+    data = request.result()[0]["graph"]
+    show_network(data["nodes"], data["edges"], alerts)
+    stats = [(len(data["nodes"]), "연결 계좌 수"), (len(data["edges"]), "송금 거래 수")]
+    st.html('<div class="network-stats">' + "".join(
+        f"<div><b>{n:,}</b><small>{name}</small></div>" for n, name in stats
+    ) + "</div>")
 
 
 def main():
@@ -689,8 +686,7 @@ def main():
     with graph_col, st.container(border=True, key="graph_panel"):
         st.subheader("선택 거래 관계망", anchor="flow-graph")
         if alerts:
-            st.session_state.pop("graph_panel_view", None)
-            update_graph_panel(st.empty(), alerts, {a["transaction_id"]: a for a in alerts})
+            update_graph_panel(alerts, {a["transaction_id"]: a for a in alerts})
         else:
             st.html('<div class="network-empty">계좌 관계망을 표시할 거래가 없습니다.</div>')
 
