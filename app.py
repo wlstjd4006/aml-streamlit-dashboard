@@ -561,7 +561,7 @@ def typology_summary(alerts, failed=False):
     number = center.mark_text(fontSize=27, fontWeight=700, dy=-9, color="#211E35").encode(text="값:N")
     caption = center.mark_text(text="총 경보", fontSize=12, dy=16, color="#625F77")
     chart = (ring + number + caption).properties(
-        height=277, description="선택 기간에 발생한 경보의 탐지 유형별 건수와 비율",
+        height=230, description="선택 기간에 발생한 경보의 탐지 유형별 건수와 비율",
     ).configure_view(stroke=None)
     st.altair_chart(chart, theme=None, width="stretch", key="typology_donut")
 
