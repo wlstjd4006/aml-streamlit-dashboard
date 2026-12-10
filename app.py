@@ -594,20 +594,21 @@ def typology_summary(alerts, failed=False):
         )
     st.html(f'<ul class="typology-legend" aria-label="탐지 유형별 경보, 총 {total:,}건">'
             f'{"".join(legend)}</ul>')
-    if remaining:
-        st.html(f'''
-            <details class="other-types">
-                <summary>
-                    <span class="other-types-icon">layers</span>
-                    <span>기타 탐지 유형</span>
-                    <span class="other-types-count">{len(remaining)}</span>
-                    <span class="other-types-arrow"></span>
-                </summary>
-                <div class="other-types-content">
-                    {_summary_rows(remaining, total)}
-                </div>
-            </details>
-        ''')
+        if remaining:
+        with st.container(key="other_types_menu"):
+            with st.popover(
+                f"기타 탐지 유형 · {len(remaining)}개",
+                icon=":material/layers:",
+                width="stretch"
+            ):
+                st.markdown("**기타 탐지 유형**")
+                st.caption(f"{len(remaining)}개 유형 · {sum(count for _, count in remaining):,}건")
+
+                st.html(
+                    '<div class="other-types-popup">'
+                    + _summary_rows(remaining, total)
+                    + '</div>'
+                )
 
 
 @st.fragment
