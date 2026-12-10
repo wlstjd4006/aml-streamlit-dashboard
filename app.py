@@ -297,8 +297,8 @@ if(typeof cytoscape==='undefined'){
 const cy=cytoscape({container:document.getElementById('cy'),elements:items,
  layout:{name:'cose',animate:false,padding:32},
  style:[
-  {selector:'node',style:{'label':'','background-color':'data(color)','color':'white',
-    'text-valign':'center','text-halign':'center','width':20,'height':20,'border-width':1,'border-color':'#abb5c7'}},
+  {selector:'node',style:{'label':'','background-color':'data(color)','color':'#211e35',
+  'text-valign':'center','text-halign':'center','width':22,'height':22,'border-width':2,'border-color':'#ffffff'}},
   {selector:'edge',style:{'width':'data(lineWidth)','line-color':'data(lineColor)',
     'target-arrow-color':'data(lineColor)','target-arrow-shape':'triangle',
     'curve-style':'bezier','z-index':'data(lineWidth)'}},
