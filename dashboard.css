@@ -270,9 +270,26 @@
   content: "";
 }
 .st-key-alert_panel h3, .st-key-graph_panel h3 { font-size: 1.15rem; letter-spacing: -.025em; }
+.st-key-alert_toolbar { margin-bottom: .16rem; }
+.st-key-alert_export button {
+  min-height: 2.25rem;
+  padding: .34rem .75rem;
+  gap: .32rem;
+  border: 1px solid var(--fg-border);
+  border-radius: 9px;
+  background: #f1eff7;
+  color: var(--fg-ink);
+}
+.st-key-alert_export button p { font-size: .83rem; white-space: nowrap; }
+.st-key-alert_export button:hover:not(:disabled) {
+  color: #5137aa;
+  background: #ece6fc;
+  border-color: #c8baed;
+}
+.st-key-alert_export button:disabled { color: #898597; }
 .st-key-alert_grid {
-  --grid-layout: minmax(0,1.72fr) minmax(0,2.02fr) minmax(0,1.25fr)
-                 minmax(0,1.19fr) minmax(0,1.19fr) minmax(0,1.16fr) minmax(0,1.04fr);
+  --grid-layout: minmax(0,1.76fr) minmax(0,2.05fr) minmax(0,1.25fr)
+                 minmax(0,1.2fr) minmax(0,1.3fr) minmax(0,1.18fr);
   border: 1px solid var(--fg-border);
   border-radius: 9px;
 }
@@ -374,12 +391,6 @@
   outline: 2px solid var(--fg-accent);
   outline-offset: -2px;
 }
-.st-key-alert_grid [data-testid="stDownloadButton"] {
-  position: relative;
-  z-index: 2;
-  pointer-events: none;
-}
-.st-key-alert_grid [data-testid="stDownloadButton"] button { pointer-events: auto; }
 .alert-account {
   display: flex;
   align-items: center;
@@ -417,20 +428,6 @@
 .alert-score meter::-webkit-meter-optimum-value { background: var(--score-ink); border-radius: 4px; }
 .alert-score meter::-moz-meter-bar { background: var(--score-ink); }
 .cell-muted { color: var(--fg-muted); font-size: .74rem; }
-.st-key-alert_grid [data-testid="stDownloadButton"] button {
-  min-height: 1.9rem;
-  padding: .2rem .38rem;
-  gap: .15rem;
-  border: 1px solid var(--fg-border);
-  border-radius: 7px;
-  background: #fff;
-}
-.st-key-alert_grid [data-testid="stDownloadButton"] button p { font-size: .74rem; white-space: nowrap; }
-.st-key-alert_grid [data-testid="stDownloadButton"] button:hover:not(:disabled) {
-  color: #5137aa;
-  background: #f3efff;
-  border-color: #c8baed;
-}
 .st-key-alert_pager { column-gap: .25rem; row-gap: .25rem; }
 .st-key-alert_pager button { min-height: 2rem; border-radius: 7px; }
 .transaction-id {

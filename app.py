@@ -6,6 +6,7 @@ from datetime import timedelta
 from functools import partial
 from html import escape
 from pathlib import Path
+from threading import Lock
 from time import monotonic
 from unicodedata import normalize
 import json
@@ -40,20 +41,84 @@ load_alerts = st.cache_data(ttl=300, show_spinner=False)(get_alerts)
 load_trend_ledger = st.cache_data(ttl=300, max_entries=8, show_spinner=False)(transaction_details)
 
 
+class GraphRequests:
+    def __init__(self):
+        self.jobs = {}
+        self.prefetched = set()
+        self.lock = Lock()
+
+
+def graph_cache():
+    if "graph_cache" not in st.session_state:
+        st.session_state["graph_cache"] = GraphRequests()
+    return st.session_state["graph_cache"]
+
+
 @st.cache_resource
-def graph_executor():
-    return ThreadPoolExecutor(max_workers=6, thread_name_prefix="fraudgt-graph")
+def graph_executor(priority):
+    # 미리 조회하는 작업이 선택한 거래의 실행기를 모두 차지하지 않게 한다.
+    name = "fraudgt-selected" if priority else "fraudgt-prefetch"
+    return ThreadPoolExecutor(max_workers=3, thread_name_prefix=name)
 
 
-def fetch_graph(tx):
-    # 이 함수는 백그라운드 스레드에서 실행되므로 Streamlit 상태에 접근하지 않는다.
-    return get_graph(tx), monotonic() + 120
+def graph_key(alert):
+    return alert["transaction_id"], alert.get("model_version")
 
 
-def reusable_graph(request, now):
-    if not request.done():
-        return True
-    return not request.cancelled() and request.exception() is None and request.result()[1] > now
+def fetch_graph(key):
+    tx, version = key
+    graph = get_graph(tx)
+    loaded_version = (graph.get("explanation") or {}).get("model_version")
+    if version and loaded_version and version != loaded_version:
+        raise RuntimeError("경보와 관계망의 모델 버전이 다릅니다. 목록을 새로 조회해 주세요.")
+    return graph, monotonic() + 600
+
+
+def request_graph(alert, priority=False):
+    cache = graph_cache()
+    key = graph_key(alert)
+    with cache.lock:
+        was_prefetched = key in cache.prefetched
+        if priority:
+            cache.prefetched.discard(key)
+        previous = cache.jobs.get(key)
+        if previous is not None and not previous.cancelled():
+            if not previous.done():
+                # 실행 중인 선조회는 재사용하고, 대기 중인 선조회만 선택용 실행기로 옮긴다.
+                if not priority or not was_prefetched or not previous.cancel():
+                    return previous
+            elif previous.exception() is None:
+                if previous.result()[1] > monotonic():
+                    return previous
+            elif not priority:
+                # 실패한 선조회는 사용자가 행을 직접 선택할 때 다시 시도한다.
+                return previous
+        job = graph_executor(priority).submit(fetch_graph, key)
+        cache.jobs[key] = job
+        if not priority:
+            cache.prefetched.add(key)
+        return job
+
+
+def prefetch_graphs(visible_alerts):
+    cache = graph_cache()
+    selected = st.session_state.get("graph_selection")
+    keep = {graph_key(alert) for alert in visible_alerts}
+    keep.add(selected)
+    with cache.lock:
+        for key in cache.prefetched - keep:
+            if cache.jobs[key].cancel():
+                del cache.jobs[key]
+                cache.prefetched.remove(key)
+    for alert in visible_alerts:
+        if graph_key(alert) != selected:
+            request_graph(alert)
+
+    with cache.lock:
+        old = [key for key, job in cache.jobs.items() if key not in keep and job.done()]
+        for key in old[:max(0, len(cache.jobs) - 24)]:
+            del cache.jobs[key]
+            cache.prefetched.discard(key)
 
 
 def metric(column, title, value, note, samples=(), alert=False):
@@ -269,35 +334,23 @@ new ResizeObserver(() => {
 
 
 
-def download_html(alert):
-    """버튼을 누른 행의 보고서만 생성해 UTF-8 파일로 반환한다."""
-    graph = get_graph(alert["transaction_id"])
+def download_html(alert, cache, original_request):
+    """선택한 거래의 관계망을 공유하고, 내보낼 때 HTML을 생성한다."""
+    with cache.lock:
+        request = cache.jobs.get(graph_key(alert), original_request)
+    graph, _ = request.result()
     _, html = create_report_formats(alert, graph)
     return html.encode("utf-8")
 
 
-def select_row(tx):
-    st.session_state["graph_tx"] = tx
-    requests = st.session_state.setdefault("graph_requests", {})
-    now = monotonic()
-    for other, request in list(requests.items()):
-        if other != tx and (request.cancel() or not reusable_graph(request, now)):
-            del requests[other]
-    # 이미 실행 중인 조회나 최근 성공 결과를 재사용한다.
-    current = requests.get(tx)
-    if current is None or not reusable_graph(current, now):
-        requests[tx] = graph_executor().submit(fetch_graph, tx)
-    completed = [other for other, request in requests.items() if other != tx and request.done()]
-    for other in completed[:-12]:
-        del requests[other]
+def select_row(alert):
+    request_graph(alert, priority=True)
+    st.session_state["graph_selection"] = graph_key(alert)
 
 
 def clear_graph_selection():
-    st.session_state["graph_tx"] = None
-    requests = st.session_state.get("graph_requests", {})
-    for tx, request in list(requests.items()):
-        if request.cancel():
-            del requests[tx]
+    st.session_state["graph_selection"] = None
+    prefetch_graphs(())
 
 
 def set_alert_page(page):
@@ -331,7 +384,7 @@ ALERT_SORT_OPTIONS = {
     "amount": ("거래 금액", "작은 금액순", "큰 금액순"),
     "fraud_score": ("위험 점수", "낮은 순", "높은 순"),
 }
-ALERT_COLUMNS = [1.72, 2.02, 1.25, 1.19, 1.19, 1.16, 1.04]
+ALERT_COLUMNS = [1.76, 2.05, 1.25, 1.2, 1.3, 1.18]
 
 
 def set_alert_sort(field, descending):
@@ -527,44 +580,65 @@ def typology_summary(alerts, failed=False):
 
 
 @st.fragment
-def alert_list(alerts):
-    displayed_tx = st.session_state.get("graph_tx")
+def alert_list(alerts, api_error):
+    selection = st.session_state.get("graph_selection")
+    selected = next((alert for alert in alerts if graph_key(alert) == selection), None)
+    cache = graph_cache()
+    with cache.lock:
+        request = cache.jobs.get(selection)
+    ready = report_ready()
+    can_export = selected is not None and request is not None and ready
+    with st.container(key="alert_toolbar", horizontal=True, horizontal_alignment="distribute",
+                      vertical_alignment="center"):
+        st.subheader("이상거래 탐지 내역", anchor="alert-list", width="content")
+        st.download_button(
+            "Export", data=partial(download_html, selected, cache, request) if can_export else b"",
+            file_name=f"STR_{selected['transaction_id']}.html" if selected else "보고서.html",
+            mime="text/html", icon=":material/download:", key="alert_export",
+            on_click="ignore", disabled=not can_export,
+        )
+
+    if not alerts:
+        st.info("경보 조회에 실패했습니다." if api_error else "선택 기간에 탐지된 거래가 없습니다.")
+        return
+
+    if not ready:
+        st.caption("보고서 다운로드에는 서버의 OpenAI API 키가 필요합니다.")
+
     order = st.session_state.get("alert_sort_order", ("fraud_score", True))
     ordered = sort_alerts(alerts, *order)
     page_count = (len(ordered) + ALERTS_PER_PAGE - 1) // ALERTS_PER_PAGE
     page = min(st.session_state.get("alert_page", 1), page_count)
     offset = (page - 1) * ALERTS_PER_PAGE
-    ready = report_ready()
-    if not ready:
-        st.caption("보고서 다운로드에는 서버의 OpenAI API 키가 필요합니다.")
+    visible = ordered[offset:offset + ALERTS_PER_PAGE]
+    prefetch_graphs(visible)
 
     with st.container(key="alert_grid"):
         with st.container(key="alert_columns"):
-            who, tx_col, when, money, kind, badge, action = st.columns(
+            who, tx_col, when, money, kind, badge = st.columns(
                 ALERT_COLUMNS, gap=None, vertical_alignment="center",
             )
             for column, label in ((who, "탐지 계좌"), (tx_col, "거래 ID"),
-                                  (kind, "탐지 유형"), (action, "보고서")):
+                                  (kind, "탐지 유형")):
                 column.html(f'<div class="alert-column-title">{label}</div>')
             alert_sort_header(when, "timestamp", order)
             alert_sort_header(money, "amount", order)
             alert_sort_header(badge, "fraud_score", order)
-        for alert in ordered[offset:offset + ALERTS_PER_PAGE]:
-            render_alert_row(alert, displayed_tx, ready)
+        for alert in visible:
+            render_alert_row(alert, selection)
     alert_pager(page, page_count, len(ordered))
 
 
-def render_alert_row(alert, displayed_tx, ready):
+def render_alert_row(alert, selection):
     tx = alert["transaction_id"]
-    selected = tx == displayed_tx
+    selected = graph_key(alert) == selection
     row = st.container(key="alert_row_" + tx)
     sender = account_label(str(alert["sender_account"]))
     receiver = account_label(str(alert["receiver_account"]))
-    # 셀 전체는 행 선택 버튼으로 동작하고, 보고서는 자체 버튼으로 다운로드한다.
     selection_label = f"{tx} · {sender} · " + ("관계망 선택됨" if selected else "관계망 보기")
     row.button(selection_label, key="select_alert_" + tx, type="primary" if selected else "tertiary",
-               width="stretch", on_click=select_row, args=(tx,))
-    who, tx_col, when, money, kind, badge, action = row.columns(
+               width="stretch", on_click=select_row, args=(alert,))
+    who, tx_col, when, money, kind, badge = row.columns(
         ALERT_COLUMNS, gap=None, vertical_alignment="center",
     )
     label, symbol, tone = alert_typology(alert)
@@ -596,23 +670,22 @@ def render_alert_row(alert, displayed_tx, ready):
                    f'title="{risk} · 모델 점수 {score:.4f}">'
                    f'<meter min="0" max="1" value="{score}" aria-label="{risk} 모델 점수"></meter>'
                    f'<span>{score:.3f}</span></div>')
-    action.download_button("보고서", data=partial(download_html, alert),
-                           file_name=f"STR_{tx}.html", mime="text/html", icon=":material/download:",
-                           key="download_" + tx, disabled=not ready, on_click="ignore", type="tertiary")
 
 
 @st.fragment(run_every=0.35)
 def update_graph_panel(alerts, by_id):
-    tx = st.session_state.get("graph_tx")
-    selected = by_id.get(tx)
+    selection = st.session_state.get("graph_selection")
+    selected = by_id.get(selection[0]) if selection is not None else None
     if selected is None:
         st.html('<div class="network-empty">탐지 내역의 거래 행을 누르면 계좌 관계망이 표시됩니다.</div>')
         return
 
-    request = st.session_state.get("graph_requests", {}).get(tx)
+    tx = selected["transaction_id"]
+    cache = graph_cache()
+    with cache.lock:
+        request = cache.jobs.get(selection)
     if request is None:
-        select_row(tx)
-        request = st.session_state["graph_requests"][tx]
+        request = request_graph(selected, priority=True)
 
     # Streamlit은 매번 이 영역의 요소를 갱신한다. 완료된 결과도 같은 위치에 렌더링한다.
     label, symbol, tone = alert_typology(selected)
@@ -628,7 +701,7 @@ def update_graph_panel(alerts, by_id):
     error = request.exception()
     if error is not None:
         st.warning(str(error))
-        st.button("관계망 다시 조회", key="retry_graph", on_click=select_row, args=(tx,))
+        st.button("관계망 다시 조회", key="retry_graph", on_click=select_row, args=(selected,))
         return
 
     data = request.result()[0]["graph"]
@@ -764,18 +837,16 @@ def main():
     with st.container(key="investigation"):
         list_col, graph_col = st.columns([2.65, 1])
     with list_col, st.container(border=True, key="alert_panel"):
-        st.subheader("이상거래 탐지 내역", anchor="alert-list")
         if alerts:
-            scope = (start, end, frozenset(a["transaction_id"] for a in alerts))
+            scope = (start, end, frozenset(graph_key(a) for a in alerts))
             if st.session_state.get("table_scope") != scope:
                 st.session_state["table_scope"] = scope
                 clear_graph_selection()
                 st.session_state["alert_page"] = 1
-            alert_list(alerts)
         else:
             st.session_state.pop("table_scope", None)
             clear_graph_selection()
-            st.info("경보 조회에 실패했습니다." if api_error else "선택 기간에 탐지된 거래가 없습니다.")
+        alert_list(alerts, api_error)
 
     with graph_col, st.container(border=True, key="graph_panel"):
         st.subheader("선택 거래 관계망", anchor="flow-graph")
