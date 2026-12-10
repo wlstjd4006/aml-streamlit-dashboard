@@ -763,7 +763,7 @@ def main():
           </div>
         </nav>
         <header class="fg-heading">
-          <h1 id="overview"><span class="fg-symbol" aria-hidden="true">insights</span>AML DASHBOARD</h2>
+          <h1 id="overview"><span class="fg-symbol" aria-hidden="true">insights</span>AML Dashboard</h2>
           <p>기간별 거래 활동 · 이상거래 탐지</p>
         </header>
         <script>
