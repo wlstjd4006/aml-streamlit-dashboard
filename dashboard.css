@@ -317,7 +317,7 @@
   width: 100% !important;
   min-width: 0;
   border-right: 1px solid var(--fg-border);
-  padding: .38rem .5rem;
+  padding: .45rem .5rem;
   align-self: stretch;
   justify-content: center;
 }
@@ -465,7 +465,7 @@
   margin-top: .2rem;
 }
 .network-loading {
-  min-height: 338px;
+  min-height: 300px;
   display: flex;
   align-items: center;
   justify-content: center;
