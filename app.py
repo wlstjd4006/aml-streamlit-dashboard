@@ -216,7 +216,7 @@ def trend(rows, warning=None):
         opacity=alt.when(hover).then(alt.value(.8)).otherwise(alt.value(0))
     )
     track = dates.mark_point(opacity=0).encode(y=alt.value(0), tooltip=tooltip).add_params(hover)
-    chart = (area + line + guide + track).properties(height=305).configure_view(stroke=None).configure_axis(
+    chart = (area + line + guide + track).properties(height=325).configure_view(stroke=None).configure_axis(
         gridColor="#eeedf5", domain=False, tickSize=0, labelPadding=9, labelColor="#5f6477"
     )
     st.altair_chart(chart, theme=None, width="stretch", key="daily_stacked_trend")
