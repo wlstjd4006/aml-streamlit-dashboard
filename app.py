@@ -594,7 +594,8 @@ def typology_summary(alerts, failed=False):
         )
     st.html(f'<ul class="typology-legend" aria-label="탐지 유형별 경보, 총 {total:,}건">'
             f'{"".join(legend)}</ul>')
-        if remaining:
+
+    if remaining:
         with st.container(key="other_types_menu"):
             with st.popover(
                 f"기타 탐지 유형 · {len(remaining)}개",
@@ -609,7 +610,6 @@ def typology_summary(alerts, failed=False):
                     + _summary_rows(remaining, total)
                     + '</div>'
                 )
-
 
 @st.fragment
 def alert_list(alerts, api_error):
