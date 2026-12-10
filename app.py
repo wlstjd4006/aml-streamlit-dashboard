@@ -248,7 +248,7 @@ def edge_band(importance, peak):
     return "low"
 
 
-def show_network(nodes, edges, alerts, height=300):
+def show_network(nodes, edges, alerts, height=280):
     """Graph API의 nodes/edges를 웹브라우저의 Cytoscape.js에 전달합니다."""
     scores = {a["transaction_id"]: a["fraud_score"] for a in alerts}
     account_scores = {}
