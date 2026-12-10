@@ -575,8 +575,19 @@ def typology_summary(alerts, failed=False):
     st.html(f'<ul class="typology-legend" aria-label="탐지 유형별 경보, 총 {total:,}건">'
             f'{"".join(legend)}</ul>')
     if remaining:
-        with st.expander(f"기타 유형 {len(remaining):,}개"):
-            st.html(_summary_rows(remaining, total))
+    st.html(f'''
+        <details class="other-types">
+            <summary>
+                <span class="other-types-icon">layers</span>
+                <span>기타 탐지 유형</span>
+                <span class="other-types-count">{len(remaining)}</span>
+                <span class="other-types-arrow"></span>
+            </summary>
+            <div class="other-types-content">
+                {_summary_rows(remaining, total)}
+            </div>
+        </details>
+    ''')
 
 
 @st.fragment
