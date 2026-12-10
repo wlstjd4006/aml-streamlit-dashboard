@@ -134,8 +134,24 @@ def metric(column, title, value, note, samples=(), alert=False):
             for i, n in enumerate(samples)
         )
         bars = f'<div class="mini {"alert" if alert else ""}" aria-hidden="true">{marks}</div>'
-    column.markdown(f'<div class="kpi"><small>{escape(title)}</small><strong>{number}</strong>'
-                    f'<span>{escape(note)}</span>{bars}</div>', unsafe_allow_html=True)
+        icons = {
+        "총 계좌 수": "groups",
+        "활성 계좌 수": "person_check",
+        "거래 수": "swap_horiz",
+        "이상 탐지 건수": "shield",
+        }
+
+        icon = icons.get(title, "analytics")
+
+        column.markdown(
+            f'<div class="kpi">'
+            f'<small class="kpi-title">'
+            f'<span class="kpi-icon">{icon}</span>'
+            f'{escape(title)}</small>'
+            f'<strong>{number}</strong>'
+            f'<span>{escape(note)}</span>{bars}</div>',
+            unsafe_allow_html=True
+        )
 
 
 TREND_BANDS = {
