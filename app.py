@@ -777,9 +777,9 @@ def main():
                                   min_value=first, max_value=last, format="YYYY-MM-DD",
                                   label_visibility="collapsed")
             st.caption("UTC")
-            presets = [("최근 7일", max(first, last - timedelta(days=6))),
-                       ("최근 30일", max(first, last - timedelta(days=29))),
-                       ("전체 기간", first)]
+            presets = [("7D", max(first, last - timedelta(days=6))),
+                       ("30D", max(first, last - timedelta(days=29))),
+                       ("All", first)]
             with preset_controls:
                 # 데이터가 짧아 여러 단축 기간이 일치하면 전체 기간을 강조한다.
                 active_preset = next((label for label, since in reversed(presets)
