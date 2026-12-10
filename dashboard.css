@@ -1,3 +1,16 @@
+@import url("https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.css");
+
+.stApp {
+  font-family: "Geist", "Pretendard", sans-serif;
+}
+
+.st-key-date_presets button,
+.st-key-date_presets button p {
+  font-family: "Geist", "Pretendard", sans-serif;
+  font-size: 14px;
+  font-weight: 500;
+}
+
 /* 화면 폭에 맞춰 여백만 조절하고, 대시보드 영역을 가로로 펼친다. */
 .stApp {
   --fg-ink: #211e35;
