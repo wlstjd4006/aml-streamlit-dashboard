@@ -217,7 +217,23 @@
   overflow: hidden;
 }
 .kpi small, .kpi strong, .kpi span { position: relative; z-index: 1; }
-.kpi small { font-size: .86rem; color: #423d56; font-weight: 650; }
+.kpi small {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  color: #211e35;
+  font-weight: 450;
+}
+
+.kpi .kpi-icon {
+  font-family: "Material Symbols Rounded";
+  font-feature-settings: "liga";
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1;
+  color: #211e35;
+}
 .kpi strong {
   font-size: clamp(1.55rem, 2.15vw, 2.3rem);
   font-weight: 740;
