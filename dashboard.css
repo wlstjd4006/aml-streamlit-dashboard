@@ -12,7 +12,7 @@
   box-sizing: border-box;
   width: 100%;
   max-width: 100%;
-  padding: 3.3rem clamp(.9rem, 10vw, 3rem) 3.5rem;
+  padding: 3.3rem clamp(.9rem, 5vw, 3rem) 3.5rem;
 }
 #overview, #alert-list, #flow-graph { scroll-margin-top: 4rem; }
 
