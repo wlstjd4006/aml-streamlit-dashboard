@@ -250,10 +250,6 @@
 }
 .st-key-analysis_charts [data-testid="stColumn"] { align-self: stretch; }
 .st-key-trend_panel { row-gap: .65rem; }
-.st-key-trend_panel,
-.st-key-risk_panel {
-  min-height: 480px !important;
-}
 .panel-heading {
   display: flex;
   align-items: center;
