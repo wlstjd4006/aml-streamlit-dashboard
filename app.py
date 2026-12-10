@@ -547,7 +547,7 @@ def typology_summary(alerts, failed=False):
     ])
     hovered = alt.selection_point(fields=["유형"], on="pointerover", clear="pointerout")
     ring = alt.Chart(records).mark_arc(
-        innerRadius=76, outerRadius=105, cornerRadius=7, padAngle=0.023,
+        innerRadius=93, outerRadius=125, cornerRadius=6, padAngle=0.025,
         stroke="#FFFFFF", strokeWidth=1,
     ).encode(
         theta=alt.Theta("경보 건수:Q", stack=True),
@@ -558,10 +558,10 @@ def typology_summary(alerts, failed=False):
                  alt.Tooltip("비율:Q", format=".1%")],
     ).add_params(hovered)
     center = alt.Chart(pd.DataFrame({"값": [f"{total:,}건"]}))
-    number = center.mark_text(fontSize=27, fontWeight=700, dy=-9, color="#211E35").encode(text="값:N")
+    number = center.mark_text(fontSize=26, fontWeight=650, dy=-12, color="#14151C").encode(text="값:N")
     caption = center.mark_text(text="총 경보", fontSize=12, dy=16, color="#625F77")
     chart = (ring + number + caption).properties(
-        height=230, description="선택 기간에 발생한 경보의 탐지 유형별 건수와 비율",
+        height=270, description="선택 기간에 발생한 경보의 탐지 유형별 건수와 비율",
     ).configure_view(stroke=None)
     st.altair_chart(chart, theme=None, width="stretch", key="typology_donut")
 
