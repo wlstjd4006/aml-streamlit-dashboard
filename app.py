@@ -124,34 +124,38 @@ def prefetch_graphs(visible_alerts):
 def metric(column, title, value, note, samples=(), alert=False):
     number = "—" if value is None else f"{value:,}"
     bars = ""
+
     if samples:
-        # 긴 기간도 카드 안에서 읽을 수 있도록 인접한 날짜를 묶는다.
+        # 미니 그래프 생성
         days_per_bar = (len(samples) + 27) // 28
-        samples = [sum(samples[i:i + days_per_bar]) for i in range(0, len(samples), days_per_bar)]
+        samples = [
+            sum(samples[i:i + days_per_bar])
+            for i in range(0, len(samples), days_per_bar)
+        ]
         peak = max(samples) or 1
         marks = "".join(
             f'<i style="height:{n/peak:.1%};--bar-delay:{i * 12}ms"></i>'
             for i, n in enumerate(samples)
         )
         bars = f'<div class="mini {"alert" if alert else ""}" aria-hidden="true">{marks}</div>'
-        icons = {
+
+    icons = {
         "총 계좌 수": "groups",
         "활성 계좌 수": "person_check",
         "거래 수": "swap_horiz",
         "이상 탐지 건수": "shield",
-        }
+    }
 
-        icon = icons.get(title, "analytics")
+    icon = icons.get(title, "analytics")
 
-        column.markdown(
-            f'<div class="kpi">'
-            f'<small class="kpi-title">'
-            f'<span class="kpi-icon">{icon}</span>'
-            f'{escape(title)}</small>'
-            f'<strong>{number}</strong>'
-            f'<span>{escape(note)}</span>{bars}</div>',
-            unsafe_allow_html=True
-        )
+    column.html(
+        f'<div class="kpi">'
+        f'<small class="kpi-title">'
+        f'<span class="fg-symbol kpi-icon" aria-hidden="true">{icon}</span>'
+        f'{escape(title)}</small>'
+        f'<strong>{number}</strong>'
+        f'<span>{escape(note)}</span>{bars}</div>'
+    )
 
 
 TREND_BANDS = {
