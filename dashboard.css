@@ -487,7 +487,7 @@
 .network-empty {
   display: grid;
   place-items: center;
-  min-height: 165px;
+  min-height: 338px;
   padding: 1rem;
   border: 1px dashed #d9d3ec;
   border-radius: 9px;
