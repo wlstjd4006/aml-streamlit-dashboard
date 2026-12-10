@@ -847,7 +847,7 @@ def main():
 
     with st.container(key="investigation"):
         list_col, graph_col = st.columns([2.65, 1])
-    with list_col, st.container(border=True, key="alert_panel", height=540):
+    with list_col, st.container(border=True, key="alert_panel", height=530):
         if alerts:
             scope = (start, end, frozenset(graph_key(a) for a in alerts))
             if st.session_state.get("table_scope") != scope:
@@ -859,7 +859,7 @@ def main():
             clear_graph_selection()
         alert_list(alerts, api_error)
 
-    with graph_col, st.container(border=True, key="graph_panel", height=540):
+    with graph_col, st.container(border=True, key="graph_panel", height=530):
         st.subheader("선택 거래 관계망", anchor="flow-graph")
         if alerts:
             update_graph_panel(alerts, {a["transaction_id"]: a for a in alerts})
