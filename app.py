@@ -558,7 +558,7 @@ def typology_summary(alerts, failed=False):
                  alt.Tooltip("비율:Q", format=".1%")],
     ).add_params(hovered)
     center = alt.Chart(pd.DataFrame({"값": [f"{total:,}건"]}))
-    number = center.mark_text(fontSize=26, fontWeight=650, dy=-12, color="#14151C").encode(text="값:N")
+    number = center.mark_text(fontSize=26, fontWeight=700, dy=-12, color="#14151C").encode(text="값:N")
     caption = center.mark_text(text="총 경보", fontSize=12, dy=16, color="#625F77")
     chart = (ring + number + caption).properties(
         height=270, description="선택 기간에 발생한 경보의 탐지 유형별 건수와 비율",
