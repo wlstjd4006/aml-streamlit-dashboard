@@ -875,6 +875,13 @@ def main():
                 st.session_state["table_scope"] = scope
                 clear_graph_selection()
                 st.session_state["alert_page"] = 1
+
+                # 첫 번째 거래 자동 선택
+                order = st.session_state.get(
+                    "alert_sort_order", ("fraud_score", True)
+                )
+                ordered = sort_alerts(alerts, *order)
+                select_row(ordered[0])
         else:
             st.session_state.pop("table_scope", None)
             clear_graph_selection()
