@@ -21,7 +21,7 @@ from ledger import overview, period_stats, transaction_details
 from reporting import create_report_formats, report_ready
 
 
-ALERTS_PER_PAGE = 5
+ALERTS_PER_PAGE = 7
 PAGE_GROUP_SIZE = 5
 # 거래선의 범례 문구, 색, 굵기(px). 계좌 노드의 위험도 색과 별도로 적용한다.
 EDGE_STYLES = {
@@ -847,7 +847,7 @@ def main():
 
     with st.container(key="investigation"):
         list_col, graph_col = st.columns([2.65, 1])
-    with list_col, st.container(border=True, key="alert_panel"):
+    with list_col, st.container(border=True, key="alert_panel", height=600):
         if alerts:
             scope = (start, end, frozenset(graph_key(a) for a in alerts))
             if st.session_state.get("table_scope") != scope:
@@ -859,7 +859,7 @@ def main():
             clear_graph_selection()
         alert_list(alerts, api_error)
 
-    with graph_col, st.container(border=True, key="graph_panel"):
+    with graph_col, st.container(border=True, key="graph_panel", height=600):
         st.subheader("선택 거래 관계망", anchor="flow-graph")
         if alerts:
             update_graph_panel(alerts, {a["transaction_id"]: a for a in alerts})
