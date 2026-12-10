@@ -186,7 +186,7 @@
 }
 .st-key-analysis_charts [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"]) {
   grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
-  align-items: start;
+  align-items: stretch;
 }
 .st-key-investigation [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .st-key-graph_panel) {
   display: grid;
