@@ -279,10 +279,10 @@ def show_network(nodes, edges, alerts, height=338):
     data = json.dumps(elements, ensure_ascii=False).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     html = """<!doctype html><html><head><meta charset="utf-8">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.30.4/cytoscape.min.js"></script>
-<style>body{margin:0;font:12px sans-serif;background:#111827;color:white}
-body{position:relative;border-radius:9px;overflow:hidden;background:#101219}
-#cy{height:__HEIGHT__px;background-image:linear-gradient(#ffffff09 1px,transparent 1px),linear-gradient(90deg,#ffffff09 1px,transparent 1px);background-size:42px 42px}
-#legend,#info{position:absolute;background:#10131dec;color:#e8ecf4;font-size:10px;border-radius:5px;padding:5px 7px;pointer-events:none}
+<style>body{margin:0;font:12px sans-serif;background:#ffffff;color:#211e35}
+body{position:relative;border-radius:9px;overflow:hidden;background:#ffffff}
+#cy{height:__HEIGHT__px;background-image:linear-gradient(#eeedf5 1px,transparent 1px),linear-gradient(90deg,#eeedf5 1px,transparent 1px);background-size:32px 32px}
+#legend,#info{position:absolute;background:#ffffffed;color:#494b58;font-size:10px;border:1px solid #e4e1ed;border-radius:7px;padding:6px 9px;pointer-events:none}
 #legend{top:8px;left:8px;line-height:1.7}#info{bottom:7px;left:7px;max-width:85%;overflow-wrap:anywhere}#info:empty{display:none}
 @media(prefers-reduced-motion:no-preference){
   canvas{animation:network-in .36s ease-out backwards}
