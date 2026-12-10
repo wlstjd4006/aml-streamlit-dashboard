@@ -547,7 +547,7 @@ def typology_summary(alerts, failed=False):
     ])
     hovered = alt.selection_point(fields=["유형"], on="pointerover", clear="pointerout")
     ring = alt.Chart(records).mark_arc(
-        innerRadius=91, outerRadius=126, cornerRadius=7, padAngle=0.023,
+        innerRadius=76, outerRadius=105, cornerRadius=7, padAngle=0.023,
         stroke="#FFFFFF", strokeWidth=1,
     ).encode(
         theta=alt.Theta("경보 건수:Q", stack=True),
