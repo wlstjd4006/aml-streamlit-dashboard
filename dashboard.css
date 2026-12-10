@@ -248,7 +248,7 @@
 .st-key-trend_panel, .st-key-risk_panel, .st-key-alert_panel, .st-key-graph_panel {
   padding: clamp(.85rem, 1.12vw, 1.3rem) !important;
 }
-.st-key-analysis_charts [data-testid="stColumn"] { align-self: start; }
+.st-key-analysis_charts [data-testid="stColumn"] { align-self: stretch; }
 .st-key-trend_panel { row-gap: .65rem; }
 .panel-heading {
   display: flex;
