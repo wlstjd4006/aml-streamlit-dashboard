@@ -640,3 +640,63 @@
   .typology-summary-track i { animation: typology-reveal .38s ease-out backwards; }
   @keyframes typology-reveal { from { transform: scaleX(0); } }
 }
+
+/* 기타 탐지 유형 접이식 메뉴 */
+.other-types {
+  border-top: 1px solid #eeedf2;
+  padding-top: 6px;
+}
+
+.other-types summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 13px;
+  font-weight: 500;
+  color: #494b58;
+  transition: background .15s ease;
+}
+
+.other-types summary::-webkit-details-marker {
+  display: none;
+}
+
+.other-types summary:hover {
+  background: #f5f4f9;
+}
+
+.other-types-icon {
+  font-family: "Material Symbols Rounded";
+  font-size: 17px;
+  color: #777886;
+}
+
+.other-types-count {
+  background: #efeff5;
+  color: #71727f;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 20px;
+}
+
+.other-types-arrow {
+  margin-left: auto;
+  width: 7px;
+  height: 7px;
+  border-right: 1.5px solid #777886;
+  border-bottom: 1.5px solid #777886;
+  transform: rotate(45deg);
+  transition: transform .2s ease;
+}
+
+.other-types[open] .other-types-arrow {
+  transform: rotate(225deg);
+}
+
+.other-types-content {
+  padding: 14px 8px 8px;
+}
