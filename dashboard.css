@@ -139,8 +139,8 @@
   padding: .24rem .85rem;
   border: 1px solid var(--fg-border);
   border-radius: 0;
-  font-size: .82rem;
-  font-weight: 550;
+  font-size: 14px;
+  font-weight: 500;
   white-space: nowrap;
 }
 .st-key-date_presets > [data-testid="stElementContainer"] + [data-testid="stElementContainer"] {
